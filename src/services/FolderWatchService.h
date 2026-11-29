@@ -3,9 +3,12 @@
 #include <windows.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -53,29 +56,42 @@ namespace hyperbrowse::services
     {
     public:
         static constexpr UINT kMessageId = WM_APP + 46;
+        using OpenDirectoryCallback = std::function<HANDLE(const std::wstring&)>;
 
         struct SharedState
         {
             std::atomic_uint64_t activeRequestId{0};
-            std::atomic_bool shutdown{false};
-            std::mutex handleMutex;
-            std::mutex pendingUpdateMutex;
-            HANDLE directoryHandle{INVALID_HANDLE_VALUE};
+            std::mutex mutex;
             HANDLE stopEvent{};
             std::unique_ptr<FolderWatchUpdate> pendingUpdate;
             bool updatePosted{};
         };
 
-        FolderWatchService();
+        explicit FolderWatchService(OpenDirectoryCallback openDirectory = {});
         ~FolderWatchService();
 
         std::uint64_t StartWatching(HWND targetWindow, std::wstring folderPath, bool recursive);
-        void Stop();
+        void Stop(); // Invalidate the watch now; the worker drains the cancelled I/O.
         std::unique_ptr<FolderWatchUpdate> TakePendingUpdate();
 
     private:
-        std::shared_ptr<SharedState> sharedState_;
+        struct Request
+        {
+            std::uint64_t id{};
+            HWND targetWindow{};
+            std::wstring folderPath;
+            bool recursive{};
+        };
+
+        void StopLocked();
+        void WorkerLoop();
+
+        SharedState sharedState_;
+        OpenDirectoryCallback openDirectory_;
+        std::condition_variable requestChanged_;
+        std::optional<Request> pendingRequest_;
+        bool shuttingDown_{};
+        std::uint64_t nextRequestId_{};
         std::thread worker_;
-        std::atomic_uint64_t nextRequestId_{0};
     };
 }

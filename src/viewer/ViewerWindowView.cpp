@@ -201,6 +201,53 @@ namespace hyperbrowse::viewer
         ShowNavigationMessage(std::move(message));
     }
 
+    void ViewerWindow::SetFileOperationActivity(std::wstring message)
+    {
+        if (fileOperationActivity_ == message || !hwnd_)
+        {
+            return;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        const bool wasVisible = !fileOperationActivity_.empty()
+            && now - fileOperationActivityStartedAt_ >= kActivityFeedbackDelay;
+        if (message.empty())
+        {
+            KillTimer(hwnd_, kFileOperationFeedbackTimerId);
+        }
+        else if (fileOperationActivity_.empty())
+        {
+            fileOperationActivityStartedAt_ = now;
+            if (!SetTimer(hwnd_, kFileOperationFeedbackTimerId,
+                          static_cast<UINT>(kActivityFeedbackDelay.count()), nullptr))
+            {
+                util::LogLastError(L"SetTimer(ViewerFileOperationFeedback)");
+                fileOperationActivityStartedAt_ -= kActivityFeedbackDelay;
+            }
+        }
+        fileOperationActivity_ = std::move(message);
+        if (wasVisible || (!fileOperationActivity_.empty()
+                           && now - fileOperationActivityStartedAt_ >= kActivityFeedbackDelay))
+        {
+            RequestRepaint();
+        }
+    }
+
+    std::wstring_view ViewerWindow::PendingActivityText(bool includeInitialImageLoad) const
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (!fileOperationActivity_.empty() && now - fileOperationActivityStartedAt_ >= kActivityFeedbackDelay)
+        {
+            return fileOperationActivity_;
+        }
+        if (loading_ && pendingLoadActive_ && (currentImage_ || includeInitialImageLoad)
+            && now - pendingLoadStartedAt_ >= kActivityFeedbackDelay)
+        {
+            return L"Loading image...";
+        }
+        return {};
+    }
+
     void ViewerWindow::FitToWindow()
     {
         zoomMode_ = ZoomMode::Fit;

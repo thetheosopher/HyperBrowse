@@ -574,6 +574,7 @@ namespace hyperbrowse::ui
                 if (fileOperationActive_)
                 {
                     activeFileOperationLabel_ = L"Waiting for Windows to finish file operation";
+                    UpdateFileOperationFeedback();
                 }
                 else if (batchConvertActive_)
                 {
@@ -3138,6 +3139,10 @@ namespace hyperbrowse::ui
                 ? (closeWaitNoticeShown_ ? L"Waiting for Windows to finish file operation"
                                          : L"Cancelling file operation")
                 : (batchConvertActive_ ? L"Cancelling batch conversion" : std::wstring{});
+            if (fileOperationActive_)
+            {
+                UpdateFileOperationFeedback();
+            }
             UpdateStatusText();
             UpdateMenuState();
             return 0;

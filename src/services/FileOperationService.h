@@ -85,6 +85,7 @@ namespace hyperbrowse::services
     {
         std::uint64_t requestId{};
         FileConflictPlan conflictPlan;
+        std::vector<FileOperationPathState> pathStates;
         bool cancelled{};
         std::wstring message;
     };
@@ -123,7 +124,8 @@ namespace hyperbrowse::services
                             bool showShellProgress = true);
         std::uint64_t StartConflictPlanning(HWND targetWindow,
                                             std::vector<std::wstring> sourcePaths,
-                                            std::wstring destinationFolder);
+                                            std::wstring destinationFolder,
+                                            std::vector<std::wstring> identityPaths = {});
         std::size_t ActiveTaskCount() const noexcept
         {
             return executor_.ActiveTaskCount();

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <filesystem>
+#include <utility>
 
 #include "util/Diagnostics.h"
 #include "util/Log.h"
@@ -13,6 +14,8 @@ namespace fs = std::filesystem;
 namespace
 {
     constexpr std::size_t kCoalescedEventReloadLimit = 64;
+    using WatchState = hyperbrowse::services::FolderWatchService::SharedState;
+    using ScopedHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
 
     void RequestFullReload(hyperbrowse::services::FolderWatchUpdate* update,
                            std::wstring_view message = {})
@@ -66,7 +69,12 @@ namespace
         }
     }
 
-    void QueueUpdate(const std::shared_ptr<hyperbrowse::services::FolderWatchService::SharedState>& sharedState,
+    bool ShouldStop(const WatchState& sharedState, std::uint64_t requestId)
+    {
+        return sharedState.activeRequestId.load(std::memory_order_acquire) != requestId;
+    }
+
+    void QueueUpdate(WatchState& sharedState,
                      HWND targetWindow,
                      std::unique_ptr<hyperbrowse::services::FolderWatchUpdate> update)
     {
@@ -75,12 +83,16 @@ namespace
             return;
         }
 
-        bool shouldPost = false;
+        bool postFailed = false;
         {
-            std::scoped_lock lock(sharedState->pendingUpdateMutex);
-            if (sharedState->pendingUpdate)
+            std::scoped_lock lock(sharedState.mutex);
+            if (ShouldStop(sharedState, update->requestId))
             {
-                MergeUpdate(*sharedState->pendingUpdate, std::move(*update));
+                return;
+            }
+            if (sharedState.pendingUpdate)
+            {
+                MergeUpdate(*sharedState.pendingUpdate, std::move(*update));
             }
             else
             {
@@ -89,32 +101,21 @@ namespace
                     RequestFullReload(update.get());
                     update->events.clear();
                 }
-                sharedState->pendingUpdate = std::move(update);
+                sharedState.pendingUpdate = std::move(update);
             }
 
-            if (!sharedState->updatePosted && sharedState->pendingUpdate)
+            if (!sharedState.updatePosted)
             {
-                sharedState->updatePosted = true;
-                shouldPost = true;
+                sharedState.updatePosted = PostMessageW(targetWindow,
+                    hyperbrowse::services::FolderWatchService::kMessageId, 0, 0) != FALSE;
+                postFailed = !sharedState.updatePosted;
             }
         }
 
-        if (shouldPost
-            && !PostMessageW(targetWindow,
-                             hyperbrowse::services::FolderWatchService::kMessageId,
-                             0,
-                             0))
+        if (postFailed)
         {
-            std::scoped_lock lock(sharedState->pendingUpdateMutex);
-            sharedState->updatePosted = false;
+            hyperbrowse::util::IncrementCounter(L"folder_watch.update_post_failed");
         }
-    }
-
-    bool ShouldStop(const std::shared_ptr<hyperbrowse::services::FolderWatchService::SharedState>& sharedState,
-                    std::uint64_t requestId)
-    {
-        return sharedState->shutdown.load(std::memory_order_acquire)
-            || sharedState->activeRequestId.load(std::memory_order_acquire) != requestId;
     }
 
     std::wstring NormalizePath(std::wstring path)
@@ -133,55 +134,59 @@ namespace
         return NormalizePath(combined.wstring());
     }
 
-    void CloseHandles(const std::shared_ptr<hyperbrowse::services::FolderWatchService::SharedState>& sharedState)
+    HANDLE OpenWatchDirectory(const std::wstring& folderPath)
     {
-        std::scoped_lock lock(sharedState->handleMutex);
-        if (sharedState->directoryHandle != INVALID_HANDLE_VALUE)
-        {
-            CloseHandle(sharedState->directoryHandle);
-            sharedState->directoryHandle = INVALID_HANDLE_VALUE;
-        }
-        if (sharedState->stopEvent)
-        {
-            CloseHandle(sharedState->stopEvent);
-            sharedState->stopEvent = nullptr;
-        }
+        return CreateFileW(folderPath.c_str(), FILE_LIST_DIRECTORY,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
     }
 
-    void WatchLoop(const std::shared_ptr<hyperbrowse::services::FolderWatchService::SharedState>& sharedState,
+    void WatchLoop(WatchState& sharedState,
+                   const hyperbrowse::services::FolderWatchService::OpenDirectoryCallback& openDirectory,
                    HWND targetWindow,
                    const std::wstring& folderPath,
                    bool recursive,
                    std::uint64_t requestId)
     {
-        const HANDLE directoryHandle = CreateFileW(folderPath.c_str(),
-                                                   FILE_LIST_DIRECTORY,
-                                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                                   nullptr,
-                                                   OPEN_EXISTING,
-                                                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
-                                                   nullptr);
-        if (directoryHandle == INVALID_HANDLE_VALUE)
+        if (ShouldStop(sharedState, requestId))
         {
+            return;
+        }
+
+        const auto queueReload = [&](std::wstring_view message)
+        {
+            if (ShouldStop(sharedState, requestId))
+            {
+                return;
+            }
             auto update = std::make_unique<hyperbrowse::services::FolderWatchUpdate>();
             update->requestId = requestId;
             update->folderPath = folderPath;
-            RequestFullReload(update.get(), L"Failed to open the folder watcher handle.");
+            RequestFullReload(update.get(), message);
             QueueUpdate(sharedState, targetWindow, std::move(update));
+        };
+
+        const HANDLE openedDirectory = openDirectory(folderPath);
+        if (!openedDirectory || openedDirectory == INVALID_HANDLE_VALUE)
+        {
+            queueReload(L"Failed to open the folder watcher handle.");
             return;
         }
-
-        const HANDLE stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        const ScopedHandle directoryHandle(openedDirectory, CloseHandle);
+        const ScopedHandle stopEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr), CloseHandle);
         if (!stopEvent)
         {
-            CloseHandle(directoryHandle);
+            hyperbrowse::util::LogLastError(L"CreateEventW(FolderWatchStop)");
             return;
         }
 
         {
-            std::scoped_lock lock(sharedState->handleMutex);
-            sharedState->directoryHandle = directoryHandle;
-            sharedState->stopEvent = stopEvent;
+            std::scoped_lock lock(sharedState.mutex);
+            if (ShouldStop(sharedState, requestId))
+            {
+                return;
+            }
+            sharedState.stopEvent = stopEvent.get();
         }
 
         constexpr DWORD kNotifyFilter = FILE_NOTIFY_CHANGE_FILE_NAME
@@ -194,15 +199,17 @@ namespace
 
         while (!ShouldStop(sharedState, requestId))
         {
-            OVERLAPPED overlapped{};
-            overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            if (!overlapped.hEvent)
+            const ScopedHandle completionEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr), CloseHandle);
+            if (!completionEvent)
             {
+                hyperbrowse::util::LogLastError(L"CreateEventW(FolderWatchCompletion)");
                 break;
             }
 
+            OVERLAPPED overlapped{};
+            overlapped.hEvent = completionEvent.get();
             DWORD bytesReturned = 0;
-            const BOOL started = ReadDirectoryChangesW(directoryHandle,
+            const BOOL started = ReadDirectoryChangesW(directoryHandle.get(),
                                                        buffer.data(),
                                                        static_cast<DWORD>(buffer.size()),
                                                        recursive ? TRUE : FALSE,
@@ -212,29 +219,26 @@ namespace
                                                        nullptr);
             if (!started)
             {
-                CloseHandle(overlapped.hEvent);
-                notificationParser.Reset();
-                auto update = std::make_unique<hyperbrowse::services::FolderWatchUpdate>();
-                update->requestId = requestId;
-                update->folderPath = folderPath;
-                RequestFullReload(update.get(), L"ReadDirectoryChangesW failed for the current folder watcher.");
-                QueueUpdate(sharedState, targetWindow, std::move(update));
+                queueReload(L"ReadDirectoryChangesW failed for the current folder watcher.");
                 break;
             }
 
-            HANDLE waitHandles[] = {stopEvent, overlapped.hEvent};
+            HANDLE waitHandles[] = {stopEvent.get(), completionEvent.get()};
             const DWORD waitResult = WaitForMultipleObjects(2, waitHandles, FALSE, INFINITE);
-            if (waitResult == WAIT_OBJECT_0)
+            DWORD bytesTransferred = 0;
+            if (waitResult != WAIT_OBJECT_0 + 1)
             {
-                CancelIoEx(directoryHandle, &overlapped);
-                CloseHandle(overlapped.hEvent);
-                notificationParser.Reset();
+                CancelIoEx(directoryHandle.get(), &overlapped);
+                // The kernel still owns the OVERLAPPED and buffer until completion.
+                GetOverlappedResult(directoryHandle.get(), &overlapped, &bytesTransferred, TRUE);
+                if (waitResult != WAIT_OBJECT_0)
+                {
+                    queueReload(L"Waiting for a folder watch notification failed.");
+                }
                 break;
             }
 
-            DWORD bytesTransferred = 0;
-            const BOOL overlappedResult = GetOverlappedResult(directoryHandle, &overlapped, &bytesTransferred, FALSE);
-            CloseHandle(overlapped.hEvent);
+            const BOOL overlappedResult = GetOverlappedResult(directoryHandle.get(), &overlapped, &bytesTransferred, FALSE);
             if (!overlappedResult)
             {
                 const DWORD error = GetLastError();
@@ -245,13 +249,9 @@ namespace
                 }
 
                 notificationParser.Reset();
-                auto update = std::make_unique<hyperbrowse::services::FolderWatchUpdate>();
-                update->requestId = requestId;
-                update->folderPath = folderPath;
-                RequestFullReload(update.get(), error == ERROR_NOTIFY_ENUM_DIR
+                queueReload(error == ERROR_NOTIFY_ENUM_DIR
                     ? L"Folder watcher overflowed and requested a full reload."
                     : L"Folder watcher could not process a filesystem notification.");
-                QueueUpdate(sharedState, targetWindow, std::move(update));
                 continue;
             }
 
@@ -271,7 +271,8 @@ namespace
             }
         }
 
-        CloseHandles(sharedState);
+        std::scoped_lock lock(sharedState.mutex);
+        sharedState.stopEvent = nullptr;
     }
 }
 
@@ -369,60 +370,86 @@ namespace hyperbrowse::services
         pendingRenameOldPath_.clear();
     }
 
-    FolderWatchService::FolderWatchService()
-        : sharedState_(std::make_shared<SharedState>())
+    FolderWatchService::FolderWatchService(OpenDirectoryCallback openDirectory)
+        : openDirectory_(openDirectory ? std::move(openDirectory) : OpenWatchDirectory)
     {
     }
 
     FolderWatchService::~FolderWatchService()
     {
-        sharedState_->shutdown.store(true, std::memory_order_release);
-        Stop();
+        {
+            std::scoped_lock lock(sharedState_.mutex);
+            shuttingDown_ = true;
+            StopLocked();
+        }
+        requestChanged_.notify_one();
+        if (worker_.joinable())
+        {
+            worker_.join();
+        }
     }
 
     std::uint64_t FolderWatchService::StartWatching(HWND targetWindow, std::wstring folderPath, bool recursive)
     {
-        Stop();
-
-        const std::uint64_t requestId = nextRequestId_.fetch_add(1, std::memory_order_acq_rel) + 1;
-        sharedState_->activeRequestId.store(requestId, std::memory_order_release);
-        worker_ = std::thread([sharedState = sharedState_, targetWindow, folderPath = NormalizePath(std::move(folderPath)), recursive, requestId]() mutable
+        folderPath = NormalizePath(std::move(folderPath));
+        std::uint64_t requestId{};
         {
-            util::LogInfo(L"Starting folder watch for " + folderPath);
-            WatchLoop(sharedState, targetWindow, folderPath, recursive, requestId);
-        });
+            std::scoped_lock lock(sharedState_.mutex);
+            StopLocked();
+            requestId = ++nextRequestId_;
+            sharedState_.activeRequestId.store(requestId, std::memory_order_release);
+            pendingRequest_ = Request{requestId, targetWindow, std::move(folderPath), recursive};
+            if (!worker_.joinable())
+            {
+                worker_ = std::thread(&FolderWatchService::WorkerLoop, this);
+            }
+        }
+        requestChanged_.notify_one();
         return requestId;
     }
 
     void FolderWatchService::Stop()
     {
-        sharedState_->activeRequestId.fetch_add(1, std::memory_order_acq_rel);
-        {
-            std::scoped_lock lock(sharedState_->handleMutex);
-            if (sharedState_->stopEvent)
-            {
-                SetEvent(sharedState_->stopEvent);
-            }
-            if (sharedState_->directoryHandle != INVALID_HANDLE_VALUE)
-            {
-                CancelIoEx(sharedState_->directoryHandle, nullptr);
-            }
-        }
+        std::scoped_lock lock(sharedState_.mutex);
+        StopLocked();
+    }
 
-        if (worker_.joinable())
+    void FolderWatchService::StopLocked()
+    {
+        sharedState_.activeRequestId.store(0, std::memory_order_release);
+        pendingRequest_.reset();
+        sharedState_.pendingUpdate.reset();
+        sharedState_.updatePosted = false;
+        if (sharedState_.stopEvent)
         {
-            worker_.join();
+            SetEvent(sharedState_.stopEvent);
         }
+    }
 
-        std::scoped_lock lock(sharedState_->pendingUpdateMutex);
-        sharedState_->pendingUpdate.reset();
-        sharedState_->updatePosted = false;
+    void FolderWatchService::WorkerLoop()
+    {
+        while (true)
+        {
+            Request request;
+            {
+                std::unique_lock lock(sharedState_.mutex);
+                requestChanged_.wait(lock, [this] { return shuttingDown_ || pendingRequest_.has_value(); });
+                if (shuttingDown_)
+                {
+                    return;
+                }
+                request = std::move(*pendingRequest_);
+                pendingRequest_.reset();
+            }
+            util::LogInfo(L"Starting folder watch for " + request.folderPath);
+            WatchLoop(sharedState_, openDirectory_, request.targetWindow, request.folderPath, request.recursive, request.id);
+        }
     }
 
     std::unique_ptr<FolderWatchUpdate> FolderWatchService::TakePendingUpdate()
     {
-        std::scoped_lock lock(sharedState_->pendingUpdateMutex);
-        sharedState_->updatePosted = false;
-        return std::move(sharedState_->pendingUpdate);
+        std::scoped_lock lock(sharedState_.mutex);
+        sharedState_.updatePosted = false;
+        return std::move(sharedState_.pendingUpdate);
     }
 }

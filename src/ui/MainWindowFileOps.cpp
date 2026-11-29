@@ -722,7 +722,9 @@ namespace hyperbrowse::ui
             conflictPolicy,
             std::move(targetLeafNames),
             !viewerOperationOrigin);
-        UpdateTaskbarProgress(0, 1); // show the bar immediately (0%) until ticks arrive
+        fileOperationProgressPercent_.reset();
+        fileOperationFeedbackViewer_ = focusedViewer ? focusedViewer->Hwnd() : nullptr;
+        UpdateFileOperationFeedback();
         UpdateStatusText();
         UpdateMenuState();
         return true;
@@ -742,26 +744,12 @@ namespace hyperbrowse::ui
             return;
         }
 
-        // Duplicate copies each selection to an available numeric-suffix name.
-        const std::wstring destinationFolder = browserModel_->FolderPath();
-        services::FileConflictPlan duplicatePlan = services::PlanDestinationConflicts(
-            selectedPaths,
-            destinationFolder,
-            services::FileConflictPolicy::AutoRenameNumericSuffix);
-        if (duplicatePlan.renamedCount != selectedPaths.size())
-        {
-            MessageBoxW(hwnd_,
-                        L"Failed to generate unique names for the selected files.",
-                        L"Duplicate",
-                        MB_OK | MB_ICONERROR);
-            return;
-        }
-
-        StartFileOperation(services::FileOperationType::Copy,
-                           std::move(selectedPaths),
-                           destinationFolder,
-                           services::FileConflictPolicy::AutoRenameNumericSuffix,
-                           std::move(duplicatePlan.targetLeafNames));
+        PendingFileOperationConflictPlan pending;
+        pending.type = services::FileOperationType::Copy;
+        pending.sourcePaths = std::move(selectedPaths);
+        pending.destinationFolder = browserModel_->FolderPath();
+        pending.duplicate = true;
+        StartFileOperationConflictPlanning(std::move(pending));
     }
 
     void MainWindow::ShowImageInformationForPath(const std::wstring& filePath, HWND ownerWindow)
@@ -1523,8 +1511,7 @@ namespace hyperbrowse::ui
     {
         FileOperationCompletionContext context;
         context.undoRedo.completedOperation = fileOperationJournal_.PendingOperation();
-        fileOperationActive_ = false;
-        activeFileOperationLabel_.clear();
+        ClearFileOperationFeedback();
         applyingUndoRedo_ = false;
 
         context.activation.activationRestoreWindow = foregroundWindowAtFileOperationStart_;
@@ -2249,9 +2236,17 @@ namespace hyperbrowse::ui
             viewerPendingOperations_.ClearQueuedDeletes();
             PostMessageW(hwnd_, WM_CLOSE, 0, 0);
         }
-        else if (const std::optional<PendingViewerDelete> nextRequest = viewerPendingOperations_.TakeNextDelete())
+        else
         {
-            PendingViewerDelete next = *nextRequest;
+            StartNextQueuedViewerDelete();
+        }
+    }
+
+    void MainWindow::StartNextQueuedViewerDelete()
+    {
+        if (std::optional<PendingViewerDelete> nextRequest = viewerPendingOperations_.TakeNextDelete())
+        {
+            PendingViewerDelete next = std::move(*nextRequest);
             viewer::ViewerWindow* nextViewer = FindViewerByHwnd(next.viewerHwnd);
             next.preferredFocusPath = nextViewer && nextViewer->IsOpen()
                 ? nextViewer->CurrentFilePath()

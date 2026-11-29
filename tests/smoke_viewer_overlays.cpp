@@ -20,6 +20,7 @@ namespace hyperbrowse::viewer
         static auto Source(const ViewerWindow& window) { return window.histogramSource_; }
         static auto DisplaySource(const ViewerWindow& window) { return window.OverlayImage(); }
         static bool ImageLoading(const ViewerWindow& window) { return window.loading_; }
+        static auto ActivityText(const ViewerWindow& window) { return window.PendingActivityText(false); }
         static auto HistogramText(const ViewerWindow& window) { return window.OverlayPaneText(OverlayPane::Histogram, 0, 0, 0); }
         static auto MetadataText(const ViewerWindow& window) { return window.OverlayPaneText(OverlayPane::FullMetadata, 0, 0, 0); }
         static bool MetadataReady(const ViewerWindow& window)
@@ -866,9 +867,59 @@ namespace hyperbrowse::tests::smoke
         Expect(Access::RejectStale(window) && Access::RejectWrongIdentity(window),
             "Viewer accepted stale histogram generation or content identity");
         const auto validImage = Access::DisplaySource(window);
-        Access::Navigate(window, 2);
+        {
+            std::promise<void> releaseNavigation;
+            Expect(Access::BlockWorkers(window, releaseNavigation.get_future().share()),
+                "Could not hold the replacement decode for viewer feedback coverage");
+            struct ActivityPaintProbe
+            {
+                ViewerWindow& window;
+                std::wstring_view expected;
+                bool painted{};
+            } probe{window, L"Loading image..."};
+            const SUBCLASSPROC observePaint = [](HWND host, UINT message, WPARAM wParam, LPARAM lParam,
+                                                UINT_PTR, DWORD_PTR data) -> LRESULT
+            {
+                auto& probe = *reinterpret_cast<ActivityPaintProbe*>(data);
+                if (message == WM_PAINT && Access::ActivityText(probe.window) == probe.expected)
+                {
+                    probe.painted = true;
+                }
+                return DefSubclassProc(host, message, wParam, lParam);
+            };
+            const auto started = std::chrono::steady_clock::now();
+            Access::Navigate(window, 2);
+            Expect(Access::ActivityText(window).empty() && Access::DisplaySource(window) == validImage,
+                "Navigation did not preserve the old image or flashed busy feedback immediately");
+            Expect(SetWindowSubclass(window.Hwnd(), observePaint, 1, reinterpret_cast<DWORD_PTR>(&probe)) != FALSE,
+                "Could not observe the viewer feedback paint");
+            const bool painted = PumpMessagesUntil([&] { return probe.painted; }, 1500);
+            RemoveWindowSubclass(window.Hwnd(), observePaint, 1);
+            Expect(painted && std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(250)
+                       && Access::DisplaySource(window) == validImage,
+                "A pending decode did not repaint with delayed feedback over the existing image");
+
+            probe.expected = L"Moving 1 item(s)...";
+            probe.painted = false;
+            window.SetFileOperationActivity(std::wstring(probe.expected));
+            Expect(Access::ActivityText(window) == L"Loading image...",
+                "A new file operation hid the decode feedback before its delay elapsed");
+            Expect(SetWindowSubclass(window.Hwnd(), observePaint, 1, reinterpret_cast<DWORD_PTR>(&probe)) != FALSE,
+                "Could not observe the viewer file-operation feedback paint");
+            const bool paintedOperation = PumpMessagesUntil([&] { return probe.painted; }, 1500);
+            RemoveWindowSubclass(window.Hwnd(), observePaint, 1);
+            Expect(paintedOperation, "A waiting file operation did not repaint the originating viewer");
+            window.SetFileOperationActivity(L"Moving 1 item(s) - 25%");
+            Expect(Access::ActivityText(window) == L"Moving 1 item(s) - 25%",
+                "Known progress restarted the viewer feedback delay");
+            window.SetFileOperationActivity({});
+            Expect(Access::ActivityText(window) == L"Loading image...",
+                "Finishing a file operation left a stale overlay or suppressed pending decode feedback");
+            releaseNavigation.set_value();
+        }
         Expect(PumpMessagesUntil([&] { return window.CurrentIndex() == 2 && !Access::ImageLoading(window); }, 5000)
-            && Access::DisplaySource(window) == validImage, "Failed replacement discarded the last valid displayed image");
+            && Access::DisplaySource(window) == validImage && Access::ActivityText(window).empty(),
+            "Failed replacement discarded the last valid displayed image or left a busy indicator");
         Access::Navigate(window, 0);
         Expect(PumpMessagesUntil([&] { return window.CurrentIndex() == 0 && !Access::ImageLoading(window); }, 5000),
             "Histogram viewer did not recover after a failed replacement");

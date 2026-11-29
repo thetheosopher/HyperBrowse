@@ -21,6 +21,28 @@ are not committed. Dataset D is available only when valid local inputs and a
 completed `raw-manifest.json` are supplied. The template does not contain RAW
 media.
 
+## UI responsiveness audit
+
+Distinguish a busy worker from a blocked message loop. The UI can repaint a
+delayed, nonmodal notice while work is pending on a worker; a Win32 timer
+cannot show one if the UI thread is already stuck in a filesystem, shell, or
+rendering call. Prefer moving that work off the UI thread or bounding each
+presentation batch. Use a percentage only when a service reports a total.
+
+| Workflow | Feedback and remaining risks |
+| --- | --- |
+| Folder navigation and tree expansion | Folder scanning and tree placeholders already indicate work. Switching folders no longer joins the old watcher on the UI thread. History traversal and some tree-root and drag-target probes still perform synchronous filesystem lookups; prioritize these for disconnected drives. |
+| Quick Actions, copy, move, and Duplicate | Menu and row interaction no longer checks saved paths. Destination validation and filename planning run on the file worker. File status is visible in the browser, taskbar, and originating viewer. Large undo/redo identity checks and completion reconciliation can still take time on the UI thread. |
+| Viewer open, navigation, and compare | Initial loads and compare tiles have placeholders. Replacement decodes show a notice after 250 ms without blanking the previous image. Very large bitmap uploads and paints still run on the UI thread; measure these separately from decode time. |
+| Browser filters, sorting, and thumbnails | Thumbnails and metadata have local loading states and do not warrant a global wait indicator. Changing a filter or presenting a large or recursively enumerated collection can still spend time ordering items on the UI thread. |
+| Batch conversion, image commands, and cache maintenance | Conversion reports counts; image commands show status in the browser; explicit cache maintenance has a progress dialog. Packing large clipboard bitmaps still runs on the UI thread after decode. |
+| Native shell dialogs and shutdown | Native dialogs own their own prompts. Shell extensions can still delay context menus and Properties. Closing during an active file operation reports cancellation and waits for Windows; there is no safe forced timeout. |
+
+Focused smokes verify that a blocked watch can be replaced in under 250 ms and
+that a delayed decode repaints after the 250 ms threshold while retaining the
+displayed image. These are controlled local scenarios, not measurements of
+SMB timeouts, shell extensions, or GPU driver stalls.
+
 ## Baseline State
 
 `baseline.json` currently preserves the existing absolute CI guardrails and

@@ -354,7 +354,6 @@ namespace hyperbrowse::ui
         }
 
         ApplyCompletedFileOperation(*update);
-        ClearTaskbarProgress();
         return 0;
     }
 
@@ -615,6 +614,15 @@ namespace hyperbrowse::ui
     LRESULT MainWindow::OnViewerClosedMessage(WPARAM wParam)
     {
         const HWND closingViewerHwnd = reinterpret_cast<HWND>(wParam);
+        if (closingViewerHwnd && closingViewerHwnd == fileOperationFeedbackViewer_)
+        {
+            fileOperationFeedbackViewer_ = nullptr;
+            if (pendingFileOperationConflictPlan_ && pendingFileOperationConflictPlan_->viewerQuickSend)
+            {
+                pendingFileOperationConflictPlan_->viewerQuickSend->viewerHwnd = nullptr;
+                fileOperationService_->Cancel();
+            }
+        }
         if (closingViewerHwnd && (!viewerWindow_ || closingViewerHwnd != viewerWindow_->Hwnd()))
         {
             const auto additionalViewer = std::find_if(

@@ -66,6 +66,7 @@ int main(int argc, char* argv[])
         const bool folderTreeSelectionOnly = argc > 1 && std::string_view(argv[1]) == "--folder-tree-selection";
         const bool folderTreeRestoreOnly = argc > 1 && std::string_view(argv[1]) == "--folder-tree-restore";
         const bool folderTreeLargeOnly = argc > 1 && std::string_view(argv[1]) == "--folder-tree-large";
+        const bool folderWatchOnly = argc > 1 && std::string_view(argv[1]) == "--folder-watch";
         const bool windowChromeOnly = argc > 1 && std::string_view(argv[1]) == "--window-chrome";
         const bool quickSendOnly = argc > 1 && std::string_view(argv[1]) == "--quick-send";
         const bool inlineRenameOnly = argc > 1 && std::string_view(argv[1]) == "--inline-rename";
@@ -183,6 +184,11 @@ int main(int argc, char* argv[])
         {
             RunMainWindowFolderTreeLargeScenario(instance);
         }
+        else if (folderWatchOnly)
+        {
+            RunFolderWatchStartStopScenario(hwnd);
+            RunFolderWatchSupersessionScenario(hwnd);
+        }
         else if (windowChromeOnly)
         {
             RunMainWindowChromeScenario(instance);
@@ -240,6 +246,7 @@ int main(int argc, char* argv[])
             RunEnumerationScenario(hwnd, &state);
             RunFolderTreeEnumerationScenario(hwnd, &state);
             RunFolderWatchStartStopScenario(hwnd);
+            RunFolderWatchSupersessionScenario(hwnd);
             hyperbrowse::tests::RunWatchPolicyScenarios();
             RunThumbnailCacheNormalizationScenario();
             RunDiskThumbnailCacheCorruptionScenario();

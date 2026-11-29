@@ -1713,6 +1713,8 @@ namespace hyperbrowse::tests::smoke
 
         TempFolder firstFolder(L"HyperBrowseWindowChromeFirst");
         TempFolder secondFolder(L"HyperBrowseWindowChromeSecond");
+        const fs::path original = secondFolder.Root() / L"duplicate-source.png";
+        WriteTestImage(original, TestImageFormat::Png, 32, 16);
         const std::wstring firstFolderPath = firstFolder.Root().wstring();
         const std::wstring secondFolderPath = secondFolder.Root().wstring();
         const std::wstring firstTitle = L"HyperBrowse - " + firstFolderPath;
@@ -1797,6 +1799,22 @@ namespace hyperbrowse::tests::smoke
                "Status strip exceeded the client bounds in a narrow MainWindow");
         Expect(readWindowText(firstStatusStrip) == changedContext,
                "Narrow layout truncated the accessible browser-state summary");
+
+        const HWND secondBrowser = FindWindowExW(secondWindow.Hwnd(), nullptr, L"HyperBrowseBrowserPane", nullptr);
+        auto* browser = reinterpret_cast<hyperbrowse::browser::BrowserPane*>(GetWindowLongPtrW(secondBrowser, GWLP_USERDATA));
+        Expect(browser != nullptr && PumpMessagesUntil([&] { return browser->DisplayedItemCount() == 1; }, 5000),
+               "Duplicate feedback scenario did not load the source image");
+        browser->RestoreSelectionByFilePaths({original.wstring()}, original.wstring());
+        SendMessageW(secondWindow.Hwnd(), WM_COMMAND, MAKEWPARAM(ID_FILE_DUPLICATE_SELECTION, 0), 0);
+        Expect(readWindowText(secondStatusStrip).starts_with(L"Preparing Duplicate 1 item(s)..."),
+               "Duplicate did not return to the message loop with a preparation status");
+        const fs::path duplicate = secondFolder.Root() / L"duplicate-source.1.png";
+        Expect(PumpMessagesUntil([&]
+        {
+            std::error_code error;
+            return fs::is_regular_file(duplicate, error) && !error
+               && readWindowText(secondStatusStrip) == initialContext;
+        }, 5000), "Duplicate did not create its numeric suffix and clear the operation status");
 
         DestroyWindow(secondWindow.Hwnd());
         DestroyWindow(firstWindow.Hwnd());

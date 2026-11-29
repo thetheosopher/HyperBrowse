@@ -248,6 +248,11 @@ namespace hyperbrowse::viewer
 
     void ViewerWindow::PrepareForImageChange(bool keepDisplayedImage)
     {
+        pendingLoadActive_ = false;
+        if (hwnd_)
+        {
+            KillTimer(hwnd_, kImageLoadFeedbackTimerId);
+        }
         DrainHistogramResults(hwnd_);
         histogram_ = {};
         histogramLoading_ = true;
@@ -517,6 +522,11 @@ namespace hyperbrowse::viewer
                 {
                     RequestRepaint();
                 }
+            }
+            else if (hwnd_ && !SetTimer(hwnd_, kImageLoadFeedbackTimerId,
+                                        static_cast<UINT>(kActivityFeedbackDelay.count()), nullptr))
+            {
+                util::LogLastError(L"SetTimer(ViewerImageLoadFeedback)");
             }
         }
     }
@@ -1119,6 +1129,10 @@ namespace hyperbrowse::viewer
             pendingLoadActive_ = false;
         }
 
+        if (hwnd_)
+        {
+            KillTimer(hwnd_, kImageLoadFeedbackTimerId);
+        }
         const bool deferredSwap = preserveDisplayedImageWhileLoading_;
         preserveDisplayedImageWhileLoading_ = false;
         if (deferredSwap && !update->image && currentImage_)

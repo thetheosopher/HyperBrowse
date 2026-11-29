@@ -1,6 +1,8 @@
 #include "smoke_support.h"
 #include "smoke_scenarios.h"
 
+#include <future>
+
 namespace hyperbrowse::tests::smoke
 {
 
@@ -284,5 +286,63 @@ namespace hyperbrowse::tests::smoke
             PumpMessagesFor(10);
             service.Stop();
         }
+    }
+
+    void RunFolderWatchSupersessionScenario(HWND hwnd)
+    {
+        TempFolder oldFolder(L"HyperBrowseStalledWatch");
+        TempFolder newFolder(L"HyperBrowseReplacementWatch");
+        TempFolder skippedFolder(L"HyperBrowseSupersededWatch");
+        const auto oldPath = oldFolder.Root().wstring();
+        const auto skippedPath = skippedFolder.Root().wstring();
+        const auto newPath = newFolder.Root().wstring();
+        std::promise<void> enteredOpen;
+        std::promise<void> releaseOpen;
+        auto entered = enteredOpen.get_future();
+        const auto released = releaseOpen.get_future().share();
+        std::atomic_bool openedSkippedFolder{false};
+        hyperbrowse::services::FolderWatchService service([&](const std::wstring& path)
+        {
+            if (path == oldPath)
+            {
+                enteredOpen.set_value();
+                released.wait_for(std::chrono::seconds(3));
+                return INVALID_HANDLE_VALUE;
+            }
+            if (path == skippedPath)
+            {
+                openedSkippedFolder.store(true);
+            }
+            return CreateFileW(path.c_str(), FILE_LIST_DIRECTORY,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
+        });
+        service.StartWatching(hwnd, oldPath, false);
+        Expect(entered.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+               "The controlled folder watcher did not reach its blocked directory open");
+
+        const auto start = std::chrono::steady_clock::now();
+        service.Stop();
+        service.StartWatching(hwnd, skippedPath, false);
+        const auto activeRequest = service.StartWatching(hwnd, newPath, false);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        releaseOpen.set_value();
+        const double elapsedMs = std::chrono::duration<double, std::milli>(elapsed).count();
+        std::wcout << L"Stop and replace a blocked folder watch: " << elapsedMs << L" ms\n";
+        Expect(elapsedMs < 250.0, "Switching folders waited for the blocked watcher");
+
+        Expect(PumpMessagesUntil([&]
+        {
+            newFolder.WriteFile(L"updated.jpg", 1);
+            const auto update = service.TakePendingUpdate();
+            if (!update)
+            {
+                return false;
+            }
+            Expect(update->requestId == activeRequest && update->folderPath == newPath,
+                   "A superseded watcher surfaced an update after navigation");
+            return !update->requiresFullReload && !update->events.empty();
+        }, 5000), "The current folder watcher did not report changes after switching");
+        Expect(!openedSkippedFolder.load(), "A queued but superseded folder watch still opened its directory");
     }
 }

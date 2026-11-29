@@ -192,6 +192,7 @@ namespace hyperbrowse::viewer
         void ApplyGamepadMotion(double zoomFactor, double panDeltaX, double panDeltaY);
         void RecoverDisplaySurface();
         void ShowQuickSendConfirmation(std::wstring message);
+        void SetFileOperationActivity(std::wstring message);
 
     private:
         friend struct ViewerOverlayTestAccess;
@@ -291,6 +292,7 @@ namespace hyperbrowse::viewer
         int NavigationDeltaForPoint(POINT point) const noexcept;
         bool SetNavigationCursorForPoint(POINT point);
         void PrepareForImageChange(bool keepDisplayedImage = false);
+        std::wstring_view PendingActivityText(bool includeInitialImageLoad) const;
         void ResetCachedImageSlots();
         void ResetPrefetchStatistics();
         int BasePrefetchRadius() const noexcept;
@@ -525,6 +527,8 @@ namespace hyperbrowse::viewer
         std::chrono::steady_clock::time_point pendingLoadStartedAt_{};
         bool pendingLoadActive_{};
         bool preserveDisplayedImageWhileLoading_{};
+        std::wstring fileOperationActivity_;
+        std::chrono::steady_clock::time_point fileOperationActivityStartedAt_{};
         std::wstring wraparoundMessage_;
         UINT_PTR wraparoundTimerId_{};
         mutable RepaintMode repaintMode_{RepaintMode::Full};
@@ -560,5 +564,8 @@ namespace hyperbrowse::viewer
         static constexpr UINT kTransitionIntervalMs = 16;
         static constexpr UINT_PTR kWraparoundTimerId = 9004;
         static constexpr UINT kWraparoundMessageDurationMs = 2500;
+        static constexpr UINT_PTR kImageLoadFeedbackTimerId = 9005;
+        static constexpr UINT_PTR kFileOperationFeedbackTimerId = 9006;
+        static constexpr std::chrono::milliseconds kActivityFeedbackDelay{250};
     };
 }

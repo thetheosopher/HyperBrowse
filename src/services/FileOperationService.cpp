@@ -700,7 +700,8 @@ namespace hyperbrowse::services
     std::uint64_t FileOperationService::StartConflictPlanning(
         HWND targetWindow,
         std::vector<std::wstring> sourcePaths,
-        std::wstring destinationFolder)
+        std::wstring destinationFolder,
+        std::vector<std::wstring> identityPaths)
     {
         Cancel();
 
@@ -713,6 +714,7 @@ namespace hyperbrowse::services
              targetWindow,
              sourcePaths = std::move(sourcePaths),
              destinationFolder = std::move(destinationFolder),
+             identityPaths = std::move(identityPaths),
              requestId]() mutable
         {
             auto update = std::make_unique<FileOperationConflictPlanUpdate>();
@@ -727,15 +729,37 @@ namespace hyperbrowse::services
 
             try
             {
-                update->conflictPlan = PlanDestinationConflicts(
-                    sourcePaths,
-                    destinationFolder,
-                    FileConflictPolicy::AutoRenameNumericSuffix,
-                    isCancelled);
+                if (!isCancelled())
+                {
+                    std::error_code error;
+                    if (!fs::is_directory(fs::path(destinationFolder), error) || error)
+                    {
+                        update->message = L"The selected destination folder is no longer available.";
+                    }
+                    else
+                    {
+                        update->conflictPlan = PlanDestinationConflicts(
+                            sourcePaths,
+                            destinationFolder,
+                            FileConflictPolicy::AutoRenameNumericSuffix,
+                            isCancelled);
+                        for (const std::wstring& path : identityPaths)
+                        {
+                            if (isCancelled())
+                            {
+                                break;
+                            }
+                            FileOperationPathState state;
+                            TryCaptureFileOperationPathState(path, &state);
+                            update->pathStates.push_back(state);
+                        }
+                    }
+                }
                 update->cancelled = isCancelled();
                 if (update->cancelled)
                 {
                     update->conflictPlan = {};
+                    update->pathStates.clear();
                 }
             }
             catch (const std::exception&)

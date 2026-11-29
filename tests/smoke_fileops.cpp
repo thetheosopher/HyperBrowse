@@ -282,9 +282,20 @@ namespace hyperbrowse::tests::smoke
         state->fileOperationResult = {};
         state->fileOperationConflictPlanCompleted = false;
         state->expectedConflictPlanRequestId = service.StartConflictPlanning(
+            hwnd, sourcePaths, (root.Root() / L"missing-destination").wstring());
+        Expect(PumpMessagesUntil([&]() { return state->fileOperationConflictPlanCompleted; }, 5000),
+               "Unavailable destination did not settle on the conflict-planning worker");
+        Expect(!state->fileOperationConflictPlanUpdate.cancelled
+                   && !state->fileOperationConflictPlanUpdate.message.empty()
+                   && state->fileOperationConflictPlanUpdate.conflictPlan.targetLeafNames.empty(),
+               "Unavailable destination was reported as a successful filename plan");
+
+        state->fileOperationConflictPlanCompleted = false;
+        state->expectedConflictPlanRequestId = service.StartConflictPlanning(
             hwnd,
             sourcePaths,
-            destinationFolder.wstring());
+            destinationFolder.wstring(),
+            {root.Root().wstring(), sourcePaths.front()});
         Expect(PumpMessagesUntil([&]() { return state->fileOperationConflictPlanCompleted; }, 15000),
                "Bulk destination conflict planning timed out");
         Expect(!state->fileOperationConflictPlanUpdate.cancelled
@@ -292,6 +303,11 @@ namespace hyperbrowse::tests::smoke
                    && state->fileOperationConflictPlanUpdate.conflictPlan.conflictCount == 0
                    && state->fileOperationConflictPlanUpdate.conflictPlan.targetLeafNames.size() == kFileCount,
                "Bulk destination conflict planning did not return a complete conflict-free plan");
+        const auto& pathStates = state->fileOperationConflictPlanUpdate.pathStates;
+        Expect(pathStates.size() == 2 && pathStates[0].valid && pathStates[1].valid
+                   && (pathStates[0].attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+                   && (pathStates[1].attributes & FILE_ATTRIBUTE_DIRECTORY) == 0,
+               "Filename planning did not capture the folder and resume image identities in order");
 
         state->fileOperationProgressMessageCount = 0;
         state->fileOperationProgressValuesValid = true;

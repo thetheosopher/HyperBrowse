@@ -67,6 +67,8 @@ add_test(NAME HyperBrowsePerformanceBenchmark COMMAND HyperBrowsePerformanceBenc
 add_test(NAME HyperBrowseJpegOrientationSmoke COMMAND HyperBrowseTests --jpeg-orientation)
 set_tests_properties(HyperBrowseJpegOrientationSmoke PROPERTIES TIMEOUT 30)
 add_test(NAME HyperBrowseFolderHistorySmoke COMMAND HyperBrowseTests --folder-history)
+add_test(NAME HyperBrowseFolderWatchSmoke COMMAND HyperBrowseTests --folder-watch)
+set_tests_properties(HyperBrowseFolderWatchSmoke PROPERTIES TIMEOUT 20)
 add_test(NAME HyperBrowseFileOperationMediaCacheSmoke COMMAND HyperBrowseTests --file-operation-media-cache)
 add_test(NAME HyperBrowseViewerFitSmoke COMMAND HyperBrowseTests --viewer-fit)
 add_test(NAME HyperBrowseViewerOverlaySmoke COMMAND HyperBrowseTests --viewer-overlays)

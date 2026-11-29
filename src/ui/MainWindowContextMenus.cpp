@@ -427,7 +427,7 @@ namespace hyperbrowse::ui
             return;
         }
 
-        const std::vector<std::wstring> sourcePaths = SelectedFileOperationPathsSnapshot();
+        std::vector<std::wstring> sourcePaths = SelectedFileOperationPathsSnapshot();
         if (sourcePaths.empty())
         {
             MessageBoxW(hwnd_,
@@ -438,15 +438,6 @@ namespace hyperbrowse::ui
         }
 
         destinationFolder = NormalizeFolderPath(std::move(destinationFolder));
-        if (!IsExistingDirectory(destinationFolder))
-        {
-            MessageBoxW(hwnd_,
-                        L"The selected destination folder is no longer available.",
-                        type == services::FileOperationType::Move ? L"Move Selection" : L"Copy Selection",
-                        MB_OK | MB_ICONINFORMATION);
-            return;
-        }
-
         if (IsQuickAccessDestinationCurrentFolder(destinationFolder))
         {
             MessageBoxW(hwnd_,
@@ -456,32 +447,49 @@ namespace hyperbrowse::ui
             return;
         }
 
-        if (!fileOperationService_)
-        {
-            MessageBoxW(hwnd_, L"The file operation service is unavailable.", L"File Operation", MB_OK | MB_ICONERROR);
-            return;
-        }
-
         PendingFileOperationConflictPlan pending;
         pending.type = type;
-        pending.sourcePaths = sourcePaths;
-        pending.destinationFolder = destinationFolder;
+        pending.sourcePaths = std::move(sourcePaths);
+        pending.destinationFolder = std::move(destinationFolder);
         pending.quickSend = quickSend;
+        StartFileOperationConflictPlanning(std::move(pending));
+    }
+
+    bool MainWindow::StartFileOperationConflictPlanning(PendingFileOperationConflictPlan pending)
+    {
+        const HWND viewerHwnd = pending.viewerQuickSend ? pending.viewerQuickSend->viewerHwnd : nullptr;
+        if (!fileOperationService_)
+        {
+            MessageBoxW(viewerHwnd ? viewerHwnd : hwnd_,
+                        L"The file operation service is unavailable.", L"File Operation", MB_OK | MB_ICONERROR);
+            return false;
+        }
+
+        std::vector<std::wstring> identityPaths;
+        if (pending.viewerQuickSend)
+        {
+            identityPaths = {pending.viewerQuickSend->resumeFolderPath, pending.viewerQuickSend->resumeTargetPath};
+        }
         pending.requestId = fileOperationService_->StartConflictPlanning(
             hwnd_,
-            std::move(sourcePaths),
-            std::move(destinationFolder));
+            pending.sourcePaths,
+            pending.destinationFolder,
+            std::move(identityPaths));
 
         pendingFileOperationConflictPlan_ = std::move(pending);
         fileOperationActive_ = true;
         activeFileOperationLabel_ = L"Preparing ";
-        activeFileOperationLabel_.append(services::FileOperationTypeToLabel(type));
+        activeFileOperationLabel_.append(pendingFileOperationConflictPlan_->duplicate
+            ? L"Duplicate"
+            : services::FileOperationTypeToLabel(pendingFileOperationConflictPlan_->type));
         activeFileOperationLabel_.append(L" ");
         activeFileOperationLabel_.append(std::to_wstring(pendingFileOperationConflictPlan_->sourcePaths.size()));
         activeFileOperationLabel_.append(L" item(s)");
-        UpdateTaskbarProgress(0, 1);
+        fileOperationFeedbackViewer_ = viewerHwnd;
+        UpdateFileOperationFeedback();
         UpdateStatusText();
         UpdateMenuState();
+        return true;
     }
 
     LRESULT MainWindow::OnFileOperationConflictPlanMessage(LPARAM lParam)
@@ -497,12 +505,11 @@ namespace hyperbrowse::ui
 
         PendingFileOperationConflictPlan pending = std::move(*pendingFileOperationConflictPlan_);
         pendingFileOperationConflictPlan_.reset();
+        const HWND viewerHwnd = pending.viewerQuickSend ? pending.viewerQuickSend->viewerHwnd : nullptr;
 
         const auto finishPlanning = [this]()
         {
-            fileOperationActive_ = false;
-            activeFileOperationLabel_.clear();
-            ClearTaskbarProgress();
+            ClearFileOperationFeedback();
             UpdateStatusText();
             UpdateMenuState();
             if (closePending_)
@@ -516,31 +523,61 @@ namespace hyperbrowse::ui
                 viewerPendingOperations_.ClearQueuedDeletes();
                 PostMessageW(hwnd_, WM_CLOSE, 0, 0);
             }
+            else
+            {
+                StartNextQueuedViewerDelete();
+            }
         };
 
-        if (update->cancelled)
+        if (update->cancelled || closePending_ || (pending.viewerQuickSend && !FindViewerByHwnd(viewerHwnd)))
         {
             finishPlanning();
             return 0;
         }
 
+        const HWND dialogOwner = viewerHwnd ? viewerHwnd : hwnd_;
+        const wchar_t* dialogTitle = pending.viewerQuickSend || pending.quickSend
+            ? L"Quick Actions"
+            : pending.duplicate ? L"Duplicate" : L"File Operation";
         if (!update->message.empty())
         {
-            const bool closing = closePending_;
             finishPlanning();
-            if (!closing)
-            {
-                MessageBoxW(hwnd_, update->message.c_str(), L"File Operation", MB_OK | MB_ICONWARNING);
-            }
+            MessageBoxW(dialogOwner, update->message.c_str(), dialogTitle, MB_OK | MB_ICONWARNING);
             return 0;
         }
 
         services::FileConflictPolicy conflictPolicy = services::FileConflictPolicy::PromptShell;
-        if (!PromptForFileConflictPolicy(hwnd_, pending.type, update->conflictPlan.conflictCount, &conflictPolicy)
-            || closePending_)
+        if (pending.duplicate)
+        {
+            if (update->conflictPlan.renamedCount != pending.sourcePaths.size())
+            {
+                finishPlanning();
+                MessageBoxW(dialogOwner, L"Failed to generate unique names for the selected files.", dialogTitle, MB_OK | MB_ICONERROR);
+                return 0;
+            }
+            conflictPolicy = services::FileConflictPolicy::AutoRenameNumericSuffix;
+        }
+        else if (!PromptForFileConflictPolicy(dialogOwner, pending.type, update->conflictPlan.conflictCount, &conflictPolicy)
+                 || closePending_)
         {
             finishPlanning();
             return 0;
+        }
+
+        if (pending.viewerQuickSend)
+        {
+            viewer::ViewerWindow* originViewer = FindViewerByHwnd(viewerHwnd);
+            if (!originViewer)
+            {
+                finishPlanning();
+                return 0;
+            }
+            if (!browser::FilePathsEqual(originViewer->CurrentFilePath(), pending.viewerQuickSend->sourcePath))
+            {
+                finishPlanning();
+                ShowQuickSendConfirmation(L"Quick Actions cancelled: the viewer changed images.", viewerHwnd);
+                return 0;
+            }
         }
 
         std::vector<std::wstring> targetLeafNames;
@@ -549,9 +586,9 @@ namespace hyperbrowse::ui
             if (update->conflictPlan.targetLeafNames.size() != pending.sourcePaths.size())
             {
                 finishPlanning();
-                MessageBoxW(hwnd_,
+                MessageBoxW(dialogOwner,
                             L"The destination filename plan was incomplete.",
-                            L"File Operation",
+                            dialogTitle,
                             MB_OK | MB_ICONERROR);
                 return 0;
             }
@@ -559,41 +596,57 @@ namespace hyperbrowse::ui
         }
 
         const std::wstring quickSendDestination = pending.destinationFolder;
-        const std::optional<int> quickSendShortcut = quickSendModel_.ShortcutForDestination(quickSendDestination);
-        std::vector<std::wstring> quickSendSourcePaths;
-        if (pending.quickSend)
+        if (pending.viewerQuickSend)
         {
-            quickSendSourcePaths = pending.sourcePaths;
+            if (update->pathStates.size() == 2)
+            {
+                const auto& folder = update->pathStates[0];
+                const auto& target = update->pathStates[1];
+                pending.viewerQuickSend->resumeFolderIdentity = {folder.volumeSerial, folder.fileIndex};
+                pending.viewerQuickSend->resumeTargetIdentity = {target.volumeSerial, target.fileIndex};
+            }
+            viewerPendingOperations_.SetQuickSend(std::move(*pending.viewerQuickSend));
+        }
+        else if (pending.quickSend)
+        {
+            const std::optional<int> shortcut = quickSendModel_.ShortcutForDestination(quickSendDestination);
+            pendingBrowserQuickSend_ = PendingBrowserQuickSend{
+                pending.type,
+                pending.sourcePaths,
+                quickSendDestination,
+                shortcut ? std::optional<wchar_t>(QuickSendModel::ShortcutCharacter(*shortcut)) : std::nullopt};
         }
 
-        finishPlanning();
-        if (closePending_)
-        {
-            return 0;
-        }
-
+        fileOperationActive_ = false;
         if (!StartFileOperation(pending.type,
                                 std::move(pending.sourcePaths),
                                 std::move(pending.destinationFolder),
                                 conflictPolicy,
-                                std::move(targetLeafNames)))
+                                std::move(targetLeafNames),
+                                viewerHwnd))
         {
-            MessageBoxW(hwnd_, L"The file operation could not be started.", L"File Operation", MB_OK | MB_ICONERROR);
+            viewerPendingOperations_.ClearQuickSend();
+            pendingBrowserQuickSend_.reset();
+            finishPlanning();
+            MessageBoxW(dialogOwner, L"The file operation could not be started.", dialogTitle, MB_OK | MB_ICONERROR);
             return 0;
         }
 
-        if (pending.quickSend)
+        if (pending.viewerQuickSend && pending.type == services::FileOperationType::Move)
         {
-            pendingBrowserQuickSend_ = PendingBrowserQuickSend{
-                pending.type,
-                std::move(quickSendSourcePaths),
-                quickSendDestination,
-                quickSendShortcut
-                    ? std::optional<wchar_t>(QuickSendModel::ShortcutCharacter(*quickSendShortcut))
-                    : std::nullopt};
+            if (PendingViewerQuickSend* activeQuickSend = viewerPendingOperations_.ActiveQuickSend())
+            {
+                if (viewer::ViewerWindow* originViewer = FindViewerByHwnd(viewerHwnd))
+                {
+                    activeQuickSend->viewerAdvanced = originViewer->AdvanceAfterDeleteCurrent();
+                }
+            }
         }
 
-        RecordQuickSendDestinationUsage(quickSendDestination);
+        if (!pending.duplicate)
+        {
+            RecordQuickSendDestinationUsage(quickSendDestination);
+        }
         return 0;
     }
 

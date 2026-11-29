@@ -744,6 +744,21 @@ namespace hyperbrowse::viewer
             ToggleFullScreen();
             return 0;
         case WM_TIMER:
+            if (wParam == kImageLoadFeedbackTimerId || wParam == kFileOperationFeedbackTimerId)
+            {
+                const bool fileOperation = wParam == kFileOperationFeedbackTimerId;
+                const bool pending = fileOperation ? !fileOperationActivity_.empty() : loading_ && pendingLoadActive_;
+                const auto startedAt = fileOperation ? fileOperationActivityStartedAt_ : pendingLoadStartedAt_;
+                if (!pending || std::chrono::steady_clock::now() - startedAt >= kActivityFeedbackDelay)
+                {
+                    KillTimer(hwnd_, wParam);
+                    if (pending)
+                    {
+                        RequestRepaint();
+                    }
+                }
+                return 0;
+            }
             if (wParam == kWraparoundTimerId && wraparoundTimerId_)
             {
                 KillTimer(hwnd_, wraparoundTimerId_);
@@ -824,10 +839,15 @@ namespace hyperbrowse::viewer
                 const D2D1_SIZE_F size = d2dRenderTarget_->GetSize();
                 const float clientWidth = size.width;
                 const float clientHeight = size.height;
+                const bool isActivity = wraparoundMessage_.empty();
+                const std::wstring_view notification = isActivity
+                    ? PendingActivityText(false)
+                    : std::wstring_view(wraparoundMessage_);
 
                 bool overlayOnly = repaintMode_ == RepaintMode::InfoOverlayOnly
                     && currentImage_
-                    && infoOverlaysVisible_;
+                    && infoOverlaysVisible_
+                    && notification.empty();
                 repaintMode_ = RepaintMode::Full;
                 if (overlayOnly)
                 {
@@ -2116,63 +2136,64 @@ namespace hyperbrowse::viewer
                                          false);
                     }
 
-                    if (!wraparoundMessage_.empty() && d2dTextBrush_)
-                    {
-                        const UINT dpi = std::max<UINT>(96, GetDpiForWindow(hwnd_));
-                        const float dpiScale = static_cast<float>(dpi) / 96.0f;
-                        const float toastWidth = std::min(720.0f * dpiScale,
-                                                          std::max(120.0f * dpiScale,
-                                                                   clientWidth - (32.0f * dpiScale)));
-                        const float toastHeight = static_cast<float>(
-                            hyperbrowse::util::ScaleAppTextDimension(64, appTextSize_)) * dpiScale;
-                        const float toastLeft = std::max(8.0f * dpiScale, (clientWidth - toastWidth) / 2.0f);
-                        const D2D1_RECT_F toastRect = D2D1::RectF(toastLeft,
-                                                                  16.0f * dpiScale,
-                                                                  toastLeft + toastWidth,
-                                                                  (16.0f * dpiScale) + toastHeight);
-                        const D2D1_ROUNDED_RECT roundedToast = D2D1::RoundedRect(toastRect, 8.0f, 8.0f);
-                        if (d2dPanelFillBrush_)
-                        {
-                            d2dRenderTarget_->FillRoundedRectangle(roundedToast, d2dPanelFillBrush_.Get());
-                        }
-                        if (d2dPanelBorderBrush_)
-                        {
-                            d2dRenderTarget_->DrawRoundedRectangle(roundedToast, d2dPanelBorderBrush_.Get(), 1.0f);
-                        }
+                }
 
-                        auto toastFormat = render::D2DRenderer::Instance().CreateTextFormatFromFont(
-                            MenuFontOrDefault(menuFont_));
-                        if (toastFormat)
+                if (!notification.empty() && d2dTextBrush_)
+                {
+                    const UINT dpi = std::max<UINT>(96, GetDpiForWindow(hwnd_));
+                    const float dpiScale = static_cast<float>(dpi) / 96.0f;
+                    const float toastWidth = std::min((isActivity ? 420.0f : 720.0f) * dpiScale,
+                                                      std::max(120.0f * dpiScale,
+                                                               clientWidth - (32.0f * dpiScale)));
+                    const float toastHeight = static_cast<float>(
+                        hyperbrowse::util::ScaleAppTextDimension(isActivity ? 40 : 64, appTextSize_)) * dpiScale;
+                    const float toastLeft = std::max(8.0f * dpiScale, (clientWidth - toastWidth) / 2.0f);
+                    const D2D1_RECT_F toastRect = D2D1::RectF(toastLeft,
+                                                            16.0f * dpiScale,
+                                                            toastLeft + toastWidth,
+                                                            (16.0f * dpiScale) + toastHeight);
+                    const D2D1_ROUNDED_RECT roundedToast = D2D1::RoundedRect(toastRect, 8.0f, 8.0f);
+                    if (d2dPanelFillBrush_)
+                    {
+                        d2dRenderTarget_->FillRoundedRectangle(roundedToast, d2dPanelFillBrush_.Get());
+                    }
+                    if (d2dPanelBorderBrush_)
+                    {
+                        d2dRenderTarget_->DrawRoundedRectangle(roundedToast, d2dPanelBorderBrush_.Get(), 1.0f);
+                    }
+
+                    auto toastFormat = render::D2DRenderer::Instance().CreateTextFormatFromFont(
+                        MenuFontOrDefault(menuFont_));
+                    if (toastFormat)
+                    {
+                        toastFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                        toastFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        toastFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                        const float padding = 12.0f * dpiScale;
+                        const auto textLayout = render::D2DRenderer::Instance().CreateTextLayout(
+                            notification,
+                            toastFormat.Get(),
+                            std::max(1.0f, toastWidth - (padding * 2.0f)),
+                            toastHeight);
+                        if (textLayout)
                         {
-                            toastFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                            toastFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                            toastFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-                            const float padding = 12.0f * dpiScale;
-                            const auto textLayout = render::D2DRenderer::Instance().CreateTextLayout(
-                                wraparoundMessage_,
-                                toastFormat.Get(),
-                                std::max(1.0f, toastWidth - (padding * 2.0f)),
-                                toastHeight);
-                            if (textLayout)
+                            const DWRITE_TRIMMING trimming{
+                                DWRITE_TRIMMING_GRANULARITY_WORD,
+                                0,
+                                0};
+                            Microsoft::WRL::ComPtr<IDWriteInlineObject> trimmingSign;
+                            if (render::D2DRenderer::Instance().DWriteFactory())
                             {
-                                const DWRITE_TRIMMING trimming{
-                                    DWRITE_TRIMMING_GRANULARITY_WORD,
-                                    0,
-                                    0};
-                                Microsoft::WRL::ComPtr<IDWriteInlineObject> trimmingSign;
-                                if (render::D2DRenderer::Instance().DWriteFactory())
-                                {
-                                    render::D2DRenderer::Instance().DWriteFactory()->CreateEllipsisTrimmingSign(
-                                        toastFormat.Get(),
-                                        trimmingSign.GetAddressOf());
-                                }
-                                textLayout->SetTrimming(&trimming, trimmingSign.Get());
-                                d2dRenderTarget_->DrawTextLayout(
-                                    D2D1::Point2F(toastRect.left + padding, toastRect.top),
-                                    textLayout.Get(),
-                                    d2dTextBrush_.Get(),
-                                    D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                                render::D2DRenderer::Instance().DWriteFactory()->CreateEllipsisTrimmingSign(
+                                    toastFormat.Get(),
+                                    trimmingSign.GetAddressOf());
                             }
+                            textLayout->SetTrimming(&trimming, trimmingSign.Get());
+                            d2dRenderTarget_->DrawTextLayout(
+                                D2D1::Point2F(toastRect.left + padding, toastRect.top),
+                                textLayout.Get(),
+                                d2dTextBrush_.Get(),
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
                         }
                     }
                 }
@@ -2301,14 +2322,18 @@ namespace hyperbrowse::viewer
                 DeleteDC(backBufferDc);
             }
 
-            if (!wraparoundMessage_.empty())
+            const bool isActivity = wraparoundMessage_.empty();
+            const std::wstring_view notification = isActivity
+                ? PendingActivityText(true)
+                : std::wstring_view(wraparoundMessage_);
+            if (!notification.empty())
             {
                 const int dpi = static_cast<int>(std::max<UINT>(96, GetDpiForWindow(hwnd_)));
                 const auto scaleForDpi = [dpi](int value) { return MulDiv(value, dpi, 96); };
-                const int toastWidth = std::min(scaleForDpi(720),
+                const int toastWidth = std::min(scaleForDpi(isActivity ? 420 : 720),
                                                 std::max(scaleForDpi(120), clientWidth - scaleForDpi(32)));
                 const int toastHeight = scaleForDpi(
-                    hyperbrowse::util::ScaleAppTextDimension(64, appTextSize_));
+                    hyperbrowse::util::ScaleAppTextDimension(isActivity ? 40 : 64, appTextSize_));
                 const int toastLeft = std::max(scaleForDpi(8), (clientWidth - toastWidth) / 2);
                 const int toastTop = scaleForDpi(16);
                 HBRUSH toastBrush = CreateSolidBrush(PanelFillColor(darkTheme_));
@@ -2328,8 +2353,8 @@ namespace hyperbrowse::viewer
                                toastTop + toastHeight};
                 render::DrawGdiText(hdc,
                                     MenuFontOrDefault(menuFont_),
-                                    wraparoundMessage_.c_str(),
-                                    static_cast<int>(wraparoundMessage_.size()),
+                                    notification.data(),
+                                    static_cast<int>(notification.size()),
                                     toastRect,
                                     DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS,
                                     TextColor(darkTheme_),
@@ -2350,6 +2375,10 @@ namespace hyperbrowse::viewer
             DrainHistogramResults(hwnd);
             displayColors_->BindTargetWindow(nullptr);
             KillTimer(hwnd_, services::DisplayColorService::kProfilePollTimer);
+            KillTimer(hwnd_, kImageLoadFeedbackTimerId);
+            KillTimer(hwnd_, kFileOperationFeedbackTimerId);
+            pendingLoadActive_ = false;
+            fileOperationActivity_.clear();
             ClearWraparoundMessage();
             StopSlideshow();
             StopTransition();

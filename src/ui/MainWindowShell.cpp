@@ -158,8 +158,11 @@ namespace hyperbrowse::ui
         }
 
         taskbarProgressActive_ = true;
-        taskbarList_->SetProgressState(hwnd_, TBPF_NORMAL);
-        taskbarList_->SetProgressValue(hwnd_, completed, total);
+        taskbarList_->SetProgressState(hwnd_, total == 0 ? TBPF_INDETERMINATE : TBPF_NORMAL);
+        if (total != 0)
+        {
+            taskbarList_->SetProgressValue(hwnd_, completed, total);
+        }
     }
 
     void MainWindow::ClearTaskbarProgress()
@@ -171,6 +174,45 @@ namespace hyperbrowse::ui
 
         taskbarList_->SetProgressState(hwnd_, TBPF_NOPROGRESS);
         taskbarProgressActive_ = false;
+    }
+
+    std::wstring MainWindow::FileOperationStatusText() const
+    {
+        if (!fileOperationActive_ || activeFileOperationLabel_.empty())
+        {
+            return {};
+        }
+        if (fileOperationProgressPercent_ && !closePending_)
+        {
+            return activeFileOperationLabel_ + L" - " + std::to_wstring(*fileOperationProgressPercent_) + L"%";
+        }
+        return activeFileOperationLabel_ + L"...";
+    }
+
+    void MainWindow::UpdateFileOperationFeedback()
+    {
+        const auto percent = closePending_ ? std::nullopt : fileOperationProgressPercent_;
+        UpdateTaskbarProgress(percent.value_or(0), percent ? 100 : 0);
+        if (viewer::ViewerWindow* originViewer = FindViewerByHwnd(fileOperationFeedbackViewer_))
+        {
+            originViewer->SetFileOperationActivity(FileOperationStatusText());
+        }
+        RefreshStatusStrip();
+    }
+
+    void MainWindow::ClearFileOperationFeedback()
+    {
+        fileOperationActive_ = false;
+        activeFileOperationRequestId_ = 0;
+        activeFileOperationLabel_.clear();
+        fileOperationProgressPercent_.reset();
+        if (viewer::ViewerWindow* originViewer = FindViewerByHwnd(fileOperationFeedbackViewer_))
+        {
+            originViewer->SetFileOperationActivity({});
+        }
+        fileOperationFeedbackViewer_ = nullptr;
+        ClearTaskbarProgress();
+        RefreshStatusStrip();
     }
 
     void MainWindow::RequestApplicationExit()
@@ -353,14 +395,19 @@ namespace hyperbrowse::ui
     {
         std::unique_ptr<services::FileOperationProgress> progress(
             reinterpret_cast<services::FileOperationProgress*>(lParam));
-        if (!progress || progress->requestId != activeFileOperationRequestId_)
+        if (!progress || progress->requestId != activeFileOperationRequestId_ || !fileOperationActive_ || closePending_)
         {
             return 0;
         }
 
         if (progress->total > 0)
         {
-            UpdateTaskbarProgress(progress->completed, progress->total);
+            const auto percent = static_cast<UINT>(100ULL * (std::min)(progress->completed, progress->total) / progress->total);
+            if (!fileOperationProgressPercent_ || percent > *fileOperationProgressPercent_)
+            {
+                fileOperationProgressPercent_ = percent;
+                UpdateFileOperationFeedback();
+            }
         }
         return 0;
     }

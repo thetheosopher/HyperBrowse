@@ -227,7 +227,7 @@
                 <img src="MainWindow.PNG" alt="HyperBrowse main window showing a folder tree, image thumbnails, and the action strip">
                 <figcaption>The main window combines an Explorer-style folder tree, a browser pane, an action strip, and a status bar.</figcaption>
             </figure>
-            <p>The window title identifies the active folder by its full path. The status bar shows the current view mode, recursive-browsing state, and theme alongside folder and selection details; the corresponding menus retain their checked states.</p>
+            <p>The window title identifies the active folder by its full path. The status bar shows the current view mode, recursive-browsing state, and theme alongside folder and selection details; the corresponding menus retain their checked states. It also shows folder scanning and active file operations, including a percentage when Windows reports one.</p>
         </section>
 
         <section id="browser">
@@ -270,6 +270,7 @@
         <section id="viewer">
             <h2>Review images in the viewer</h2>
             <p>Viewer windows are separate from the browser, and one HyperBrowse instance can keep multiple independent viewer windows open. <strong>File &gt; Open</strong> reuses the existing viewer and replaces its collection; <strong>File &gt; Open in New Viewer Window</strong> creates another viewer without closing the others. The same command is available from the browser context menu and uses <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd>. All viewer windows share the instance's browser state and Quick Actions destinations, while image navigation and displayed-file commands stay scoped to the window that received input. Use the left and right arrow keys, the toolbar, or the edge navigation controls to move through the current collection.</p>
+            <p>If a replacement image takes about a quarter second or longer to decode, the viewer shows <strong>Loading image...</strong> over the previous image. Longer viewer-initiated file operations show their status in the originating viewer, including in full screen, without opening a separate progress window.</p>
             <div class="columns">
                 <div>
                     <h3>View controls</h3>
@@ -336,13 +337,14 @@
                     </ul>
                 </div>
             </div>
-            <div class="callout"><strong>Conflict handling.</strong> When a copy or move encounters an existing filename, choose overwrite or automatic numeric renaming in the conflict prompt. Automatic names account for existing destination files and other targets in the same operation; same-folder Duplicate picks the next available numeric suffix. Long operations report progress in the taskbar when supported.</div>
+            <div class="callout"><strong>Conflict handling.</strong> The app checks destination names in the background. When a copy or move encounters an existing filename, choose overwrite or automatic numeric renaming in the conflict prompt. Automatic names account for existing destination files and other targets in the same operation; same-folder Duplicate picks the next available numeric suffix. The taskbar shows indeterminate progress until Windows can report a percentage.</div>
         </section>
 
         <section id="quick-actions">
             <h2>Use Quick Actions</h2>
             <p>Quick Actions keeps frequently used destinations close to the viewer. Open the Quick Actions panel, add destinations, and assign each one a supported printable keyboard character. Shifted characters such as <kbd>*</kbd> are supported; function, control, and navigation keys are not.</p>
             <p>The Quick Actions tab in the details rail lists favorite destinations first, followed by recent destinations. Hover a row for its image count and last-used time. Drag selected thumbnails onto a row to file them in-app: <kbd>Ctrl</kbd> forces Copy, <kbd>Shift</kbd> forces Move, and without modifiers a same-drive drop moves while a cross-drive drop copies. A shell file drop onto a row copies by default; hold <kbd>Shift</kbd> to move.</p>
+            <p>Saved destinations remain selectable even when a drive is disconnected. HyperBrowse checks a destination when you use it rather than delaying the menu or panel. If you have navigated to a different image when a viewer Quick Action finishes preparing, HyperBrowse cancels it rather than filing the wrong image.</p>
             <ul>
                 <li>Press <kbd>F7</kbd> to move the displayed image to a Quick Actions destination.</li>
                 <li>Press <kbd>F8</kbd> to copy the displayed image to a Quick Actions destination.</li>

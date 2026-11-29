@@ -10,6 +10,7 @@ namespace hyperbrowse::tests::smoke
     void RunEnumerationScenario(HWND hwnd, TestWindowState* state);
     void RunFolderTreeEnumerationScenario(HWND hwnd, TestWindowState* state);
     void RunFolderWatchStartStopScenario(HWND hwnd);
+    void RunFolderWatchSupersessionScenario(HWND hwnd);
     void RunThumbnailCacheNormalizationScenario();
     void RunDiskThumbnailCacheCorruptionScenario();
     void RunPersistentCacheCollisionAndLongPathScenario();

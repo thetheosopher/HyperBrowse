@@ -107,11 +107,16 @@ normalized source key, while new entry and index replacements use temporary
 8. Folder-tree child lists and expandability checks share `HiddenFolderPolicy`, which reads Windows Explorer's hidden-item and protected-system settings.
 9. `FolderTreeController` inserts large child lists in bounded UI slices, then refines visible shell labels and icons without blocking the message loop.
 
+When switching folders, the UI invalidates the old watch and signals
+cancellation without joining its worker. The worker drains the old overlapped
+read before opening the latest requested folder. Shutdown still joins the
+worker after disabling further notifications.
+
 ### Viewer navigation
 
 1. `ViewerWindow` changes the selected item and tries the memory/prefetch cache.
 2. A cache hit presents immediately.
-3. A miss starts asynchronous full-image loading while preserving the last valid displayed image where possible.
+3. A miss starts asynchronous full-image loading while preserving the last valid displayed image where possible. After 250 ms, the viewer paints a loading notice over that image; cache hits and short decodes do not flash the notice.
 4. The current image and adjacent prefetch slots are updated when decode results arrive.
 5. Delete and other list mutations explicitly invalidate index-keyed render resources before an index can refer to a different file.
 
@@ -133,9 +138,16 @@ the originating viewer as their dialog owner. Completion restores activation
 to any still-open originating viewer, not only the primary viewer; deleting the
 last image retains the existing viewer-close behavior.
 
+Destination validation, filename conflict planning, and viewer Quick Actions'
+filing-resume identity checks run on the serialized worker, including for
+Duplicate. Menu building, Quick Actions paint, and hit testing do not probe
+saved paths. The UI validates request and source-viewer identity before starting
+the shell operation.
+
 Viewer-originated operations suppress the native shell progress window and use
-the application's taskbar/status progress instead, so progress-window activation
-cannot displace the viewer. Shell errors and elevation prompts remain enabled.
+the application's taskbar/status progress and a delayed viewer notice instead.
+Progress is indeterminate until Windows reports a percentage. Shell errors and
+elevation prompts remain enabled.
 The worker releases shell objects and closes its COM apartment before posting
 completion, so UI activation restoration does not race shell teardown.
 

@@ -318,11 +318,7 @@ namespace hyperbrowse::ui
             statusPrimaryText_.append(std::to_wstring(navigationCount));
         }
 
-        if (fileOperationActive_ && !activeFileOperationLabel_.empty())
-        {
-            statusPrimaryText_ = activeFileOperationLabel_ + L"  |  " + statusPrimaryText_;
-        }
-        else if (!quickSendConfirmationText_.empty())
+        if (!quickSendConfirmationText_.empty())
         {
             statusPrimaryText_ = L"Quick Actions: " + quickSendConfirmationText_ + L"  |  " + statusPrimaryText_;
         }
@@ -340,11 +336,11 @@ namespace hyperbrowse::ui
             statusPrimaryText_ = imageCommandActivityLabel_ + L" (Esc to cancel)  |  " + statusPrimaryText_;
         }
 
-        const std::wstring browserContextText =
+        statusBrowserContextText_ =
             L"View: " + std::wstring(browserMode_ == BrowserMode::Thumbnails ? L"Thumbnails" : L"Details")
             + L" | Recursive: " + (recursiveBrowsingEnabled_ ? L"On" : L"Off")
             + L" | Theme: " + (themeMode_ == ThemeMode::Dark ? L"Dark" : L"Light");
-        statusSecondaryText_ = browserContextText + L"  |  Selected: ";
+        statusSecondaryText_ = statusBrowserContextText_ + L"  |  Selected: ";
         const std::uint64_t selectedCount = browserPaneController_ ? browserPaneController_->SelectedCount() : 0;
         const std::uint64_t selectedBytes = browserPaneController_ ? browserPaneController_->SelectedBytes() : 0;
         statusSecondaryText_.append(std::to_wstring(selectedCount));
@@ -391,19 +387,32 @@ namespace hyperbrowse::ui
             statusPrimaryText_ = activityText + statusPrimaryText_;
         }
 
-        wchar_t currentStatusContext[128]{};
-        const int currentStatusContextLength = GetWindowTextW(
+        RefreshStatusStrip();
+    }
+
+    void MainWindow::RefreshStatusStrip()
+    {
+        if (!statusBar_)
+        {
+            return;
+        }
+
+        const std::wstring operationText = FileOperationStatusText();
+        const std::wstring accessibleName = operationText.empty()
+            ? statusBrowserContextText_
+            : operationText + L" | " + statusBrowserContextText_;
+        wchar_t currentName[256]{};
+        const int currentNameLength = GetWindowTextW(
             statusBar_,
-            currentStatusContext,
-            static_cast<int>(std::size(currentStatusContext)));
-        if (std::wstring_view(currentStatusContext, static_cast<std::size_t>(currentStatusContextLength))
-            != browserContextText
-            && !SetWindowTextW(statusBar_, browserContextText.c_str()))
+            currentName,
+            static_cast<int>(std::size(currentName)));
+        if (std::wstring_view(currentName, static_cast<std::size_t>(currentNameLength)) != accessibleName
+            && !SetWindowTextW(statusBar_, accessibleName.c_str()))
         {
             util::LogLastError(L"SetWindowTextW(StatusBarAccessibilityName)");
         }
 
-        InvalidateRect(statusBar_, nullptr, TRUE);
+        InvalidateRect(statusBar_, nullptr, FALSE);
     }
 
     void MainWindow::ShowQuickSendConfirmation(std::wstring message, HWND viewerHwnd)
@@ -645,6 +654,10 @@ namespace hyperbrowse::ui
     void MainWindow::DrawStatusStrip(const DRAWITEMSTRUCT& drawItem) const
     {
         const ThemePalette palette = GetThemePalette();
+        const std::wstring operationText = FileOperationStatusText();
+        const std::wstring primaryText = operationText.empty()
+            ? statusPrimaryText_
+            : operationText + L"  |  " + statusPrimaryText_;
         const StatusBarPainterPalette painterPalette{
             BlendColor(palette.paneBackground,
                        palette.windowBackground,
@@ -656,7 +669,7 @@ namespace hyperbrowse::ui
                                        drawItem.rcItem,
                                        painterPalette,
                                        detailsPanelSummaryFont_,
-                                       statusPrimaryText_,
+                                       primaryText,
                                        statusSecondaryText_))
         {
             return;
@@ -665,7 +678,7 @@ namespace hyperbrowse::ui
                                    drawItem.rcItem,
                                    painterPalette,
                                    detailsPanelSummaryFont_,
-                                   statusPrimaryText_,
+                                   primaryText,
                                    statusSecondaryText_);
     }
 

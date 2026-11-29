@@ -138,6 +138,8 @@ namespace hyperbrowse::ui
             std::vector<std::wstring> sourcePaths;
             std::wstring destinationFolder;
             bool quickSend{};
+            bool duplicate{};
+            std::optional<ViewerPendingOperationState::QuickSendRequest> viewerQuickSend;
         };
         using FolderTreeNodeData = FolderTreeController::NodeData;
 
@@ -315,6 +317,7 @@ namespace hyperbrowse::ui
                                       DWORD_PTR refData);
         void ShowBreadcrumbOverflowMenu();
         void UpdateStatusText();
+        void RefreshStatusStrip();
         void SetPerformanceHudEnabled(bool enabled);
         void UpdatePerformanceHud();
         void ShowQuickSendConfirmation(std::wstring message, HWND viewerHwnd = nullptr);
@@ -458,6 +461,8 @@ namespace hyperbrowse::ui
         void StartSelectionFileOperationToDestination(services::FileOperationType type,
                                   std::wstring destinationFolder,
                                   bool quickSend = false);
+        bool StartFileOperationConflictPlanning(PendingFileOperationConflictPlan pending);
+        void StartNextQueuedViewerDelete();
         bool ChooseQuickSendDestination(services::FileOperationType operationType,
                          POINT popupPoint,
                          HWND dialogOwner,
@@ -478,6 +483,9 @@ namespace hyperbrowse::ui
                     HWND focusRestoreWindow = nullptr);
         void UpdateTaskbarProgress(ULONGLONG completed, ULONGLONG total);
         void ClearTaskbarProgress();
+        std::wstring FileOperationStatusText() const;
+        void UpdateFileOperationFeedback();
+        void ClearFileOperationFeedback();
         void NotifyLongOperationComplete(const std::wstring& title, const std::wstring& message);
         void EnsureTrayIcon();
         void RemoveTrayIcon();
@@ -854,6 +862,7 @@ namespace hyperbrowse::ui
         std::array<RECT, 3> detailsPanelTabRects_{};
         std::wstring statusPrimaryText_;
         std::wstring statusSecondaryText_;
+        std::wstring statusBrowserContextText_;
         RECT detailsPanelContentRect_{};
         RECT detailsPanelHistogramRect_{};
         RECT detailsPanelCloseButtonRect_{};
@@ -897,6 +906,8 @@ namespace hyperbrowse::ui
         std::uint64_t activeImageCommandRequestId_{};
         std::uint64_t activeFileOperationRequestId_{};
         std::optional<PendingFileOperationConflictPlan> pendingFileOperationConflictPlan_;
+        std::optional<UINT> fileOperationProgressPercent_;
+        HWND fileOperationFeedbackViewer_{};
         HWND foregroundWindowAtFileOperationStart_{};
         HWND focusWindowAtFileOperationStart_{};
         bool batchConvertActive_{};

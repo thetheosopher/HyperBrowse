@@ -985,8 +985,7 @@ namespace hyperbrowse::ui
     bool MainWindow::CanNavigateToQuickAccessDestination(std::wstring_view folderPath) const
     {
         return !folderPath.empty()
-            && !IsQuickAccessDestinationCurrentFolder(folderPath)
-            && IsExistingDirectory(folderPath);
+            && !IsQuickAccessDestinationCurrentFolder(folderPath);
     }
 
     int MainWindow::HitTestQuickAccessDestinationRow(int x, int y) const
@@ -1189,8 +1188,7 @@ namespace hyperbrowse::ui
         {
             for (std::size_t index = 0; index < destinations.size(); ++index)
             {
-                if (FolderPathsEqual(destinations[index], lastQuickSendDestination_)
-                    && IsExistingDirectory(destinations[index]))
+                if (FolderPathsEqual(destinations[index], lastQuickSendDestination_))
                 {
                     quickSendPopupInitialDownCount_ = index + 2;
                     break;
@@ -1217,9 +1215,8 @@ namespace hyperbrowse::ui
             }
             label.append(EscapeMenuMnemonicText(QuickAccessMenuBuilder::FormatFolderShortcutMenuLabel(destinations[index])));
 
-            const UINT flags = IsExistingDirectory(destinations[index]) ? MF_ENABLED : MF_GRAYED;
             AppendMenuW(popupMenu,
-                        MF_STRING | flags,
+                        MF_STRING,
                         kQuickSendPopupDestinationBase + static_cast<UINT>(index),
                         label.c_str());
         }
@@ -1282,14 +1279,8 @@ namespace hyperbrowse::ui
             return false;
         }
 
-        const std::wstring& selectedDestination = destinations[
+        *destinationFolder = destinations[
             static_cast<std::size_t>(selectedCommand - static_cast<int>(kQuickSendPopupDestinationBase))];
-        if (!IsExistingDirectory(selectedDestination))
-        {
-            return false;
-        }
-
-        *destinationFolder = selectedDestination;
         return true;
     }
 
@@ -1388,15 +1379,6 @@ namespace hyperbrowse::ui
         }
 
         destinationFolder = NormalizeFolderPath(std::move(destinationFolder));
-        if (!IsExistingDirectory(destinationFolder))
-        {
-            MessageBoxW(viewerHwnd,
-                        L"The selected destination folder is no longer available.",
-                        L"Quick Actions",
-                        MB_OK | MB_ICONINFORMATION);
-            return false;
-        }
-
         const std::wstring sourceParent = NormalizeFolderPath(fs::path(sourcePath).parent_path().wstring());
         if (FolderPathsEqual(sourceParent, destinationFolder))
         {
@@ -1407,73 +1389,27 @@ namespace hyperbrowse::ui
             return false;
         }
 
-        const std::wstring resumeTargetPath = type == services::FileOperationType::Move
+        PendingViewerQuickSend quickSend;
+        quickSend.viewerHwnd = viewerHwnd;
+        quickSend.type = type;
+        quickSend.sourcePath = sourcePath;
+        quickSend.sourcePaths = sourcePaths;
+        quickSend.destinationFolder = destinationFolder;
+        quickSend.resumeFolderPath = sourceParent;
+        quickSend.resumeTargetPath = type == services::FileOperationType::Move
             ? viewer.FilingResumeTargetPathForMove()
             : sourcePath;
-        FilingResumeFileIdentity resumeFolderIdentity;
-        FilingResumeFileIdentity resumeTargetIdentity;
-        FilingResumePersistence::TryGetFileIdentity(sourceParent, &resumeFolderIdentity);
-        if (!resumeTargetPath.empty())
-        {
-            FilingResumePersistence::TryGetFileIdentity(resumeTargetPath, &resumeTargetIdentity);
-        }
-
-        const services::FileConflictPlan conflictPlan = services::PlanDestinationConflicts(
-            sourcePaths,
-            destinationFolder,
-            services::FileConflictPolicy::OverwriteExisting);
-        services::FileConflictPolicy conflictPolicy = services::FileConflictPolicy::PromptShell;
-        if (!PromptForFileConflictPolicy(viewerHwnd, type, conflictPlan.conflictCount, &conflictPolicy))
-        {
-            return false;
-        }
-
-        std::vector<std::wstring> targetLeafNames;
-        if (conflictPolicy == services::FileConflictPolicy::AutoRenameNumericSuffix)
-        {
-            targetLeafNames = services::PlanDestinationConflicts(
-                sourcePaths,
-                destinationFolder,
-                conflictPolicy).targetLeafNames;
-        }
-
-        PendingViewerQuickSend pending;
-        pending.viewerHwnd = viewerHwnd;
-        pending.type = type;
-        pending.sourcePath = sourcePath;
-        pending.sourcePaths = sourcePaths;
-        pending.destinationFolder = destinationFolder;
-        pending.resumeFolderPath = sourceParent;
-        pending.resumeTargetPath = resumeTargetPath;
-        pending.resumeFolderIdentity = resumeFolderIdentity;
-        pending.resumeTargetIdentity = resumeTargetIdentity;
         if (const std::optional<int> shortcut = quickSendModel_.ShortcutForDestination(destinationFolder))
         {
-            pending.destinationShortcut = QuickSendModel::ShortcutCharacter(*shortcut);
+            quickSend.destinationShortcut = QuickSendModel::ShortcutCharacter(*shortcut);
         }
-        viewerPendingOperations_.SetQuickSend(std::move(pending));
 
-        const std::wstring quickSendDestination = destinationFolder;
-        if (!StartFileOperation(type,
-                                sourcePaths,
-                                destinationFolder,
-                                conflictPolicy,
-                                std::move(targetLeafNames),
-                                viewerHwnd))
-        {
-            viewerPendingOperations_.ClearQuickSend();
-            return false;
-        }
-        RecordQuickSendDestinationUsage(quickSendDestination);
-
-        if (type == services::FileOperationType::Move)
-        {
-            if (PendingViewerQuickSend* activeQuickSend = viewerPendingOperations_.ActiveQuickSend())
-            {
-                activeQuickSend->viewerAdvanced = viewer.AdvanceAfterDeleteCurrent();
-            }
-        }
-        return true;
+        PendingFileOperationConflictPlan pending;
+        pending.type = type;
+        pending.sourcePaths = std::move(sourcePaths);
+        pending.destinationFolder = std::move(destinationFolder);
+        pending.viewerQuickSend = std::move(quickSend);
+        return StartFileOperationConflictPlanning(std::move(pending));
     }
 
     void MainWindow::RecordFilingResume(const FilingResumeRecord& record)

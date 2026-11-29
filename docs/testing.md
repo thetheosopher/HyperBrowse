@@ -99,6 +99,7 @@ The current test target registers:
 - `HyperBrowsePerformanceBenchmark`
 - `HyperBrowseJpegOrientationSmoke`
 - `HyperBrowseFolderHistorySmoke`
+- `HyperBrowseFolderWatchSmoke`
 - `HyperBrowseFileOperationMediaCacheSmoke`
 - `HyperBrowseViewerFitSmoke`
 - `HyperBrowseViewerOverlaySmoke`
@@ -135,7 +136,7 @@ The current test target registers:
 - `HyperBrowseResponsivePanelSmoke`
 - `HyperBrowseThemeTokensSmoke`
 
-All 40 tests above are enabled. `HyperBrowsePerformanceBenchmark` writes a JSON snapshot but does not enforce hosted-runner budgets by itself. When `HYPERBROWSE_BUILD_FUZZ_TESTS=ON`, CMake also registers `HyperBrowsePersistentCacheFuzz` and `HyperBrowseRawHelperProtocolFuzz`; these optional boundary tests are absent from normal builds rather than registered as disabled tests.
+`HyperBrowsePerformanceBenchmark` writes a JSON snapshot but does not enforce hosted-runner budgets by itself. When `HYPERBROWSE_BUILD_FUZZ_TESTS=ON`, CMake also registers `HyperBrowsePersistentCacheFuzz` and `HyperBrowseRawHelperProtocolFuzz`; these optional boundary tests are absent from normal builds rather than registered as disabled tests.
 
 `HyperBrowseSettingsSmoke` inspects the Settings `IAccessible` tree and exercises
 accessible focus, tab selection, page-focus restoration, and the automatic
@@ -151,7 +152,16 @@ cancellation, modal fallback, and asynchronous browser-model refresh.
 `HyperBrowseWindowChromeSmoke` verifies the full-path title and its accessible
 name remain stable across view, recursive-browsing, and theme changes. It also
 checks the status strip's accessible state summary, independent titles for
-multiple windows, and narrow-window geometry.
+multiple windows, narrow-window geometry, and the preparation-to-completion
+status of Duplicate.
+
+`HyperBrowseFolderWatchSmoke` holds an old watcher inside a simulated slow
+directory open. Stopping and replacing the watch must take under 250 ms, and
+only the latest request may open its folder and deliver updates.
+
+`HyperBrowseViewerOverlaySmoke` holds a replacement decode to verify that the
+250 ms notice repaints over the existing image without flashing for fast work.
+It also checks file-operation feedback updates and cleanup.
 
 `HyperBrowseQuickSendSmoke` verifies favorite/recent row deduplication,
 background image counts, per-destination last-use persistence, tooltip and
