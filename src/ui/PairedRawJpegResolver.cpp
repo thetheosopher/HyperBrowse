@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "decode/ImageDecoder.h"
 #include "util/PathUtils.h"
@@ -136,57 +137,93 @@ namespace hyperbrowse::ui
         const std::vector<browser::BrowserItem>& candidates,
         const FolderPathEquals& folderPathEquals)
     {
+        struct PairCandidates
+        {
+            std::vector<const browser::BrowserItem*> raw;
+            std::vector<const browser::BrowserItem*> jpeg;
+        };
+
         std::vector<std::wstring> expandedPaths = paths;
+        std::unordered_map<std::wstring, const browser::BrowserItem*> candidatesByPath;
+        std::unordered_map<std::wstring, PairCandidates> candidatesByPair;
+        candidatesByPath.reserve(candidates.size());
+        candidatesByPair.reserve(candidates.size());
+        for (const browser::BrowserItem& candidate : candidates)
+        {
+            candidatesByPath.try_emplace(
+                util::NormalizePathForComparison(candidate.filePath),
+                &candidate);
+
+            if (decode::IsRawFileType(candidate.fileType))
+            {
+                candidatesByPair[PairKey(candidate)].raw.push_back(&candidate);
+            }
+            if (IsJpegFileType(candidate.fileType))
+            {
+                candidatesByPair[PairKey(candidate)].jpeg.push_back(&candidate);
+            }
+        }
+
+        std::unordered_set<std::wstring> expandedPathKeys;
+        expandedPathKeys.reserve(paths.size() + candidates.size());
+        for (const std::wstring& path : paths)
+        {
+            expandedPathKeys.insert(util::NormalizePathForComparison(path));
+        }
+
         for (const std::wstring& selectedPath : paths)
         {
-            const auto selectedItem = std::find_if(candidates.begin(), candidates.end(), [&](const browser::BrowserItem& candidate)
-            {
-                return browser::FilePathsEqual(candidate.filePath, selectedPath);
-            });
-            if (selectedItem == candidates.end())
+            const auto selectedItem = candidatesByPath.find(util::NormalizePathForComparison(selectedPath));
+            if (selectedItem == candidatesByPath.end())
             {
                 continue;
             }
 
-            const bool selectedIsRaw = decode::IsRawFileType(selectedItem->fileType);
-            const bool selectedIsJpeg = IsJpegFileType(selectedItem->fileType);
+            const browser::BrowserItem& item = *selectedItem->second;
+            const bool selectedIsRaw = decode::IsRawFileType(item.fileType);
+            const bool selectedIsJpeg = IsJpegFileType(item.fileType);
             if (!selectedIsRaw && !selectedIsJpeg)
             {
                 continue;
             }
 
-            const fs::path selectedFsPath(selectedItem->filePath);
-            const std::wstring selectedParent = selectedFsPath.parent_path().wstring();
-            const std::wstring selectedStem = selectedFsPath.stem().wstring();
-            for (const browser::BrowserItem& candidate : candidates)
+            const auto pair = candidatesByPair.find(PairKey(item));
+            if (pair == candidatesByPair.end())
             {
-                if (browser::FilePathsEqual(candidate.filePath, selectedItem->filePath))
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                const fs::path candidatePath(candidate.filePath);
-                if (!folderPathEquals(candidatePath.parent_path().wstring(), selectedParent)
-                    || !util::EqualsIgnoreCaseOrdinal(candidatePath.stem().wstring(), selectedStem))
+            const fs::path selectedFsPath(item.filePath);
+            const std::wstring selectedParent = selectedFsPath.parent_path().wstring();
+            const auto appendCompanions = [&](const std::vector<const browser::BrowserItem*>& companions)
+            {
+                for (const browser::BrowserItem* candidate : companions)
                 {
-                    continue;
-                }
+                    if (browser::FilePathsEqual(candidate->filePath, item.filePath))
+                    {
+                        continue;
+                    }
 
-                const bool candidateIsRaw = decode::IsRawFileType(candidate.fileType);
-                const bool candidateIsJpeg = IsJpegFileType(candidate.fileType);
-                if (!((selectedIsRaw && candidateIsJpeg) || (selectedIsJpeg && candidateIsRaw)))
-                {
-                    continue;
-                }
+                    const fs::path candidatePath(candidate->filePath);
+                    if (!folderPathEquals(candidatePath.parent_path().wstring(), selectedParent))
+                    {
+                        continue;
+                    }
 
-                const auto existing = std::find_if(expandedPaths.begin(), expandedPaths.end(), [&](const std::wstring& existingPath)
-                {
-                    return browser::FilePathsEqual(existingPath, candidate.filePath);
-                });
-                if (existing == expandedPaths.end())
-                {
-                    expandedPaths.push_back(candidate.filePath);
+                    if (expandedPathKeys.insert(util::NormalizePathForComparison(candidate->filePath)).second)
+                    {
+                        expandedPaths.push_back(candidate->filePath);
+                    }
                 }
+            };
+
+            if (selectedIsRaw)
+            {
+                appendCompanions(pair->second.jpeg);
+            }
+            if (selectedIsJpeg)
+            {
+                appendCompanions(pair->second.raw);
             }
         }
 

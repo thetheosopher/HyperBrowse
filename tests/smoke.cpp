@@ -63,6 +63,7 @@ int main(int argc, char* argv[])
         const bool fileRenameOnly = argc > 1 && std::string_view(argv[1]) == "--file-rename";
         const bool fileOperationsOnly = argc > 1 && std::string_view(argv[1]) == "--file-operations";
         const bool appTextSizeOnly = argc > 1 && std::string_view(argv[1]) == "--app-text-size";
+        const bool folderTreeSelectionOnly = argc > 1 && std::string_view(argv[1]) == "--folder-tree-selection";
         const bool folderTreeRestoreOnly = argc > 1 && std::string_view(argv[1]) == "--folder-tree-restore";
         const bool folderTreeLargeOnly = argc > 1 && std::string_view(argv[1]) == "--folder-tree-large";
         const bool windowChromeOnly = argc > 1 && std::string_view(argv[1]) == "--window-chrome";
@@ -169,6 +170,10 @@ int main(int argc, char* argv[])
         else if (appTextSizeOnly)
         {
             RunAppTextSizeScenario(instance);
+        }
+        else if (folderTreeSelectionOnly)
+        {
+            RunMainWindowKeyboardFocusScenario(instance);
         }
         else if (folderTreeRestoreOnly)
         {

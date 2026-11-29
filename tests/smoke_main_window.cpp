@@ -804,6 +804,107 @@ namespace hyperbrowse::tests::smoke
         SetFocus(filterEdit);
         Expect(GetFocus() == filterEdit, "Could not focus the filter edit for keyboard traversal coverage");
 
+        HTREEITEM selectedTreeItem = TreeView_GetSelection(treePane);
+        if (!selectedTreeItem)
+        {
+            selectedTreeItem = TreeView_GetRoot(treePane);
+            if (selectedTreeItem)
+            {
+                TreeView_SelectItem(treePane, selectedTreeItem);
+                SetFocus(filterEdit);
+            }
+        }
+        Expect(selectedTreeItem != nullptr, "Folder tree had no selected item for inactive-selection coverage");
+
+        NMTVCUSTOMDRAW treeSelectionDraw{};
+        treeSelectionDraw.nmcd.hdr.hwndFrom = treePane;
+        treeSelectionDraw.nmcd.hdr.idFrom = static_cast<UINT_PTR>(GetDlgCtrlID(treePane));
+        treeSelectionDraw.nmcd.hdr.code = NM_CUSTOMDRAW;
+        treeSelectionDraw.nmcd.dwDrawStage = CDDS_ITEMPREPAINT;
+        treeSelectionDraw.nmcd.dwItemSpec = reinterpret_cast<DWORD_PTR>(selectedTreeItem);
+        treeSelectionDraw.nmcd.uItemState = 0;
+        treeSelectionDraw.clrText = RGB(1, 2, 3);
+        treeSelectionDraw.clrTextBk = RGB(4, 5, 6);
+        const LRESULT selectionDrawResult = SendMessageW(
+            mainWindow.Hwnd(),
+            WM_NOTIFY,
+            treeSelectionDraw.nmcd.hdr.idFrom,
+            reinterpret_cast<LPARAM>(&treeSelectionDraw));
+        Expect((selectionDrawResult & CDRF_NEWFONT) != 0
+                   && (selectionDrawResult & CDRF_NOTIFYPOSTPAINT) != 0
+                   && treeSelectionDraw.clrText == GetSysColor(COLOR_HIGHLIGHTTEXT)
+                   && treeSelectionDraw.clrTextBk == GetSysColor(COLOR_HIGHLIGHT),
+               "Selected folder did not request consistent highlight colors");
+
+        RECT selectedItemRect{};
+        Expect(TreeView_GetItemRect(treePane, selectedTreeItem, &selectedItemRect, TRUE) != FALSE,
+               "Could not read the selected folder text bounds for focus-independent highlighting");
+        HTREEITEM unselectedTreeItem = TreeView_GetRoot(treePane);
+        if (unselectedTreeItem == selectedTreeItem)
+        {
+            unselectedTreeItem = TreeView_GetNextSibling(treePane, unselectedTreeItem);
+        }
+        RECT unselectedItemRect{};
+        Expect(unselectedTreeItem != nullptr
+                   && TreeView_GetItemRect(treePane, unselectedTreeItem, &unselectedItemRect, TRUE) != FALSE,
+               "Could not read an unselected folder label for highlight coverage");
+        const POINT selectedRowSample{selectedItemRect.left + 2, selectedItemRect.top + 2};
+        const POINT unselectedRowSample{unselectedItemRect.left + 2, unselectedItemRect.top + 2};
+        std::array<POINT, 96> focusCueSamples{};
+        std::array<COLORREF, 96> focusedFocusCuePixels{};
+        std::array<bool, 96> focusCueSampleRead{};
+        size_t focusCueSampleCount = 0;
+        const LONG selectedLabelWidth = selectedItemRect.right - selectedItemRect.left;
+        for (LONG sample = 1; sample <= 8; ++sample)
+        {
+            const LONG x = selectedItemRect.left + selectedLabelWidth * sample / 9;
+            for (LONG offset = 1; offset <= 3; ++offset)
+            {
+                focusCueSamples[focusCueSampleCount++] = {x, selectedItemRect.top + offset - 1};
+                focusCueSamples[focusCueSampleCount++] = {x, selectedItemRect.bottom - offset};
+                focusCueSamples[focusCueSampleCount++] = {x, selectedItemRect.top - offset};
+                focusCueSamples[focusCueSampleCount++] = {x, selectedItemRect.bottom + offset - 1};
+            }
+        }
+        SendMessageW(mainWindow.Hwnd(), WM_CHANGEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS), 0);
+        SetFocus(treePane);
+        Expect(GetFocus() == treePane, "Could not focus the folder tree for selection-color coverage");
+        RedrawWindow(treePane, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ERASE);
+        COLORREF focusedSelectionPixel{};
+        COLORREF focusedUnselectedPixel{};
+        Expect(ReadClientPixel(treePane, selectedRowSample, &focusedSelectionPixel)
+                   && ReadClientPixel(treePane, unselectedRowSample, &focusedUnselectedPixel)
+                   && focusedSelectionPixel != focusedUnselectedPixel,
+               "Focused folder selection did not highlight its label");
+        for (size_t index = 0; index < focusCueSampleCount; ++index)
+        {
+            focusCueSampleRead[index] = ReadClientPixel(
+                treePane, focusCueSamples[index], &focusedFocusCuePixels[index]);
+        }
+        SetFocus(filterEdit);
+        Expect(GetFocus() == filterEdit, "Could not return focus to the filter edit for inactive-selection coverage");
+        RedrawWindow(treePane, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ERASE);
+        COLORREF inactiveSelectionPixel{};
+        const bool readInactiveSelectionPixel = ReadClientPixel(treePane, selectedRowSample, &inactiveSelectionPixel);
+        Expect(readInactiveSelectionPixel && inactiveSelectionPixel == focusedSelectionPixel,
+               "Selected folder highlight changed when the tree lost focus (focused="
+                   + std::to_string(static_cast<unsigned long>(focusedSelectionPixel))
+                   + ", inactive=" + std::to_string(static_cast<unsigned long>(inactiveSelectionPixel)) + ")");
+        bool focusCueVisible = false;
+        for (size_t index = 0; index < focusCueSampleCount; ++index)
+        {
+            COLORREF inactiveFocusCuePixel{};
+            if (focusCueSampleRead[index]
+                && ReadClientPixel(treePane, focusCueSamples[index], &inactiveFocusCuePixel)
+                && inactiveFocusCuePixel != focusedFocusCuePixels[index])
+            {
+                focusCueVisible = true;
+                break;
+            }
+        }
+        Expect(focusCueVisible,
+               "The focused folder's focus rectangle was not visible after custom selection painting");
+
         Expect(sendKey(filterEdit, VK_TAB), "Tab from the filter edit was not consumed by main-window focus routing");
         Expect(GetFocus() == mainWindow.Hwnd(), "Tab from the filter edit did not reach the custom toolbar focus surface");
         Expect(sendKey(mainWindow.Hwnd(), VK_TAB), "Tab between custom toolbar targets was not consumed");

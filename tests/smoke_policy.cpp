@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cwchar>
@@ -2123,6 +2124,38 @@ namespace hyperbrowse::tests
                 folderPathEquals);
             Expect(alreadyExpanded.size() == 2,
                    "Paired RAW/JPEG resolver duplicated an existing companion path");
+
+            constexpr std::size_t kLargeSelectionCount = 1000;
+            std::vector<BrowserItem> largeCandidates;
+            std::vector<std::wstring> largePaths;
+            largeCandidates.reserve(kLargeSelectionCount * 2);
+            largePaths.reserve(kLargeSelectionCount);
+            for (std::size_t index = 0; index < kLargeSelectionCount; ++index)
+            {
+                const std::wstring stem = L"IMG_" + std::to_wstring(index);
+                const std::wstring jpegPath = L"C:\\Pictures\\" + stem + L".jpg";
+                const std::wstring rawPath = L"C:\\Pictures\\" + stem + L".nef";
+                largePaths.push_back(jpegPath);
+                largeCandidates.push_back(MakeItem(jpegPath, L"jpg"));
+                largeCandidates.push_back(MakeItem(rawPath, L"nef"));
+            }
+
+            const auto expansionStart = std::chrono::steady_clock::now();
+            const std::vector<std::wstring> largeExpanded = PairedRawJpegResolver::ExpandPaths(
+                largePaths,
+                largeCandidates,
+                folderPathEquals);
+            const auto expansionDuration = std::chrono::steady_clock::now() - expansionStart;
+            bool largeExpansionOrderIsCorrect = largeExpanded.size() == kLargeSelectionCount * 2;
+            for (std::size_t index = 0; largeExpansionOrderIsCorrect && index < kLargeSelectionCount; ++index)
+            {
+                largeExpansionOrderIsCorrect = largeExpanded[index] == largePaths[index]
+                    && largeExpanded[kLargeSelectionCount + index] == largeCandidates[index * 2 + 1].filePath;
+            }
+            Expect(largeExpansionOrderIsCorrect,
+                   "Paired RAW/JPEG resolver did not preserve order for a large selection");
+            Expect(expansionDuration < std::chrono::milliseconds(500),
+                   "Paired RAW/JPEG resolver took too long to expand 1,000 selected images");
         }
 
         void RunWindowTimerRouterScenario()

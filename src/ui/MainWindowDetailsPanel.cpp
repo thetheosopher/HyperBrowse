@@ -681,6 +681,8 @@ namespace hyperbrowse::ui
         std::vector<browser::BrowserItem> selectedItems;
         selectedItems.reserve(selectedModelIndices.size());
         constexpr std::size_t kMaxSharedMetadataItems = 100;
+        std::vector<int> metadataModelIndices;
+        metadataModelIndices.reserve(std::min(selectedModelIndices.size(), kMaxSharedMetadataItems));
         std::vector<std::shared_ptr<const services::ImageMetadata>> metadataList;
         metadataList.reserve(std::min(selectedModelIndices.size(), kMaxSharedMetadataItems));
         bool allMetadataLoaded = true;
@@ -697,6 +699,7 @@ namespace hyperbrowse::ui
             selectedBytes += items[static_cast<std::size_t>(modelIndex)].fileSizeBytes;
             if (metadataList.size() < kMaxSharedMetadataItems)
             {
+                metadataModelIndices.push_back(modelIndex);
                 if (items[static_cast<std::size_t>(modelIndex)].isDirectory)
                 {
                     metadataList.push_back(nullptr);
@@ -709,7 +712,7 @@ namespace hyperbrowse::ui
             }
         }
 
-        browserPaneController_->RequestMetadataForModelIndices(selectedModelIndices);
+        browserPaneController_->RequestMetadataForModelIndices(metadataModelIndices);
 
         if (selectedItems.empty())
         {

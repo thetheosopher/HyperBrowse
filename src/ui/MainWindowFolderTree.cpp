@@ -47,6 +47,52 @@ namespace
             : hyperbrowse::services::FileOperationType::Copy;
         return true;
     }
+
+    void DrawSelectedFolderLabel(HWND treePane, HTREEITEM item, HDC dc)
+    {
+        RECT textRect{};
+        if (TreeView_GetItemRect(treePane, item, &textRect, TRUE) == FALSE)
+        {
+            return;
+        }
+
+        wchar_t itemText[512]{};
+        TVITEMW treeItem{};
+        treeItem.mask = TVIF_TEXT;
+        treeItem.hItem = item;
+        treeItem.pszText = itemText;
+        treeItem.cchTextMax = static_cast<int>(std::size(itemText));
+        if (TreeView_GetItem(treePane, &treeItem) == FALSE)
+        {
+            return;
+        }
+
+        const int dcState = SaveDC(dc);
+        if (dcState == 0)
+        {
+            return;
+        }
+
+        const HFONT treeFont = reinterpret_cast<HFONT>(SendMessageW(treePane, WM_GETFONT, 0, 0));
+        if (treeFont)
+        {
+            SelectObject(dc, treeFont);
+        }
+
+        RECT highlightRect = textRect;
+        InflateRect(&highlightRect, -1, -1);
+        FillRect(dc, &highlightRect, GetSysColorBrush(COLOR_HIGHLIGHT));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, GetSysColor(COLOR_HIGHLIGHTTEXT));
+        DrawTextW(dc,
+                  itemText,
+                  -1,
+                  &textRect,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+        RestoreDC(dc, dcState);
+    }
+
 }
 
 namespace hyperbrowse::ui
@@ -132,17 +178,31 @@ namespace hyperbrowse::ui
                 return CDRF_NOTIFYITEMDRAW;
             }
 
-            if (customDraw->nmcd.dwDrawStage == CDDS_ITEMPREPAINT
-                && (customDraw->nmcd.uItemState & CDIS_SELECTED) == 0)
+            const HTREEITEM item = reinterpret_cast<HTREEITEM>(customDraw->nmcd.dwItemSpec);
+            const bool selected = item && TreeView_GetSelection(treePane_) == item;
+            if (customDraw->nmcd.dwDrawStage == CDDS_ITEMPREPAINT)
             {
-                const HTREEITEM item = reinterpret_cast<HTREEITEM>(customDraw->nmcd.dwItemSpec);
-                const FolderTreeNodeData* nodeData = GetFolderTreeNodeData(item);
-                if (nodeData && IsFavoriteDestination(nodeData->path))
+                if (selected)
                 {
-                    customDraw->clrText = GetThemePalette().accent;
+                    customDraw->clrText = GetSysColor(COLOR_HIGHLIGHTTEXT);
+                    customDraw->clrTextBk = GetSysColor(COLOR_HIGHLIGHT);
+                    return CDRF_NEWFONT | CDRF_NOTIFYPOSTPAINT;
+                }
+
+                if (!selected)
+                {
+                    const FolderTreeNodeData* nodeData = GetFolderTreeNodeData(item);
+                    if (nodeData && IsFavoriteDestination(nodeData->path))
+                    {
+                        customDraw->clrText = GetThemePalette().accent;
+                        return CDRF_NEWFONT;
+                    }
                 }
             }
-
+            else if (customDraw->nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT && selected)
+            {
+                DrawSelectedFolderLabel(treePane_, item, customDraw->nmcd.hdc);
+            }
             return CDRF_DODEFAULT;
         }
         case TVN_BEGINDRAGW:

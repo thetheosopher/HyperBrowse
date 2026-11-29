@@ -1041,24 +1041,28 @@ namespace hyperbrowse::ui
             return std::nullopt;
         }
 
-        const std::vector<std::wstring> selectedPaths = browserPaneController_->SelectedFilePathsSnapshot();
-        if (selectedPaths.empty())
+        const std::vector<int> selectedModelIndices = browserPaneController_->OrderedSelectedModelIndicesSnapshot();
+        if (selectedModelIndices.empty())
         {
             return std::nullopt;
         }
 
+        const auto& items = browserModel_->Items();
         std::optional<std::wstring> commonLabel;
-        for (const std::wstring& path : selectedPaths)
+        for (const int modelIndex : selectedModelIndices)
         {
-            if (!services::IsXmpSidecarSupportedImagePath(path))
+            if (modelIndex < 0 || modelIndex >= static_cast<int>(items.size()))
             {
                 return std::nullopt;
             }
 
-            const int modelIndex = browserModel_->FindItemIndexByPath(path);
-            const auto metadata = modelIndex >= 0
-                ? browserPaneController_->FindCachedMetadataForModelIndex(modelIndex)
-                : nullptr;
+            const browser::BrowserItem& item = items[static_cast<std::size_t>(modelIndex)];
+            if (!services::IsXmpSidecarSupportedImagePath(item.filePath))
+            {
+                return std::nullopt;
+            }
+
+            const auto metadata = browserPaneController_->FindCachedMetadataForModelIndex(modelIndex);
             if (!metadata || !metadata->xmpSidecarChecked || !metadata->xmpSidecarError.empty())
             {
                 return std::nullopt;
