@@ -896,6 +896,14 @@ namespace hyperbrowse::tests::smoke
          };
          const std::uint64_t coalescedInvalidationsBefore =
              readDiagnosticCounter(L"persistent_cache.invalidate.coalesced");
+         const auto releasePersistenceBarrier = [&]()
+         {
+             {
+                 std::scoped_lock lock(barrierMutex);
+                 releaseBarrier = true;
+             }
+             barrierCondition.notify_all();
+         };
          Expect(coalescingScheduler.QueuePersistentCacheStatistics(
                     [](bool, hyperbrowse::cache::DiskThumbnailCache::Statistics)
                     {
@@ -903,18 +911,130 @@ namespace hyperbrowse::tests::smoke
                 "Failed to queue the coalescing barrier job");
          {
              std::unique_lock lock(barrierMutex);
-             Expect(barrierCondition.wait_for(lock, std::chrono::seconds(5), [&]()
+             const bool barrierStarted = barrierCondition.wait_for(lock, std::chrono::seconds(5), [&]()
              {
                  return barrierEntered;
-             }), "Persistent cache coalescing barrier did not start");
+             });
+             if (!barrierStarted)
+             {
+                 lock.unlock();
+                 releasePersistenceBarrier();
+                 Expect(false, "Persistent cache coalescing barrier did not start");
+             }
          }
          coalescingScheduler.InvalidateFilePaths({imagePath.wstring()});
          coalescingScheduler.InvalidateFilePaths({imagePath.wstring()});
+
+         const auto readDiskLookupCount = [readDiagnosticCounter]()
          {
-             std::scoped_lock lock(barrierMutex);
-             releaseBarrier = true;
+             return readDiagnosticCounter(L"thumbnail.disk.lookup.hit")
+                 + readDiagnosticCounter(L"thumbnail.disk.lookup.miss");
+         };
+         const std::uint64_t diskLookupCountBefore = readDiskLookupCount();
+         struct PersistentCacheControlResults
+         {
+             std::mutex mutex;
+             std::condition_variable condition;
+             bool maintenanceCompleted{};
+             bool maintenanceSucceeded{};
+             std::uint64_t lookupsAtMaintenance{};
+             bool statisticsCompleted{};
+             bool statisticsSucceeded{};
+             std::uint64_t lookupsAtStatistics{};
+         };
+         const auto controlResults = std::make_shared<PersistentCacheControlResults>();
+         const bool maintenanceQueued = coalescingScheduler.QueuePersistentCacheMaintenance(
+             true,
+             [controlResults, readDiskLookupCount](bool succeeded)
+             {
+                 const std::uint64_t lookupCount = readDiskLookupCount();
+                 {
+                     std::scoped_lock lock(controlResults->mutex);
+                     controlResults->maintenanceCompleted = true;
+                     controlResults->maintenanceSucceeded = succeeded;
+                     controlResults->lookupsAtMaintenance = lookupCount;
+                 }
+                 controlResults->condition.notify_all();
+             });
+         if (!maintenanceQueued)
+         {
+             releasePersistenceBarrier();
+             Expect(false, "Failed to queue cache maintenance behind the coalescing barrier");
          }
-         barrierCondition.notify_all();
+         const bool statisticsQueued = coalescingScheduler.QueuePersistentCacheStatistics(
+             [controlResults, readDiskLookupCount](
+                 bool succeeded,
+                 hyperbrowse::cache::DiskThumbnailCache::Statistics)
+             {
+                 const std::uint64_t lookupCount = readDiskLookupCount();
+                 {
+                     std::scoped_lock lock(controlResults->mutex);
+                     controlResults->statisticsCompleted = true;
+                     controlResults->statisticsSucceeded = succeeded;
+                     controlResults->lookupsAtStatistics = lookupCount;
+                 }
+                 controlResults->condition.notify_all();
+             });
+         if (!statisticsQueued)
+         {
+             releasePersistenceBarrier();
+             Expect(false, "Failed to queue cache statistics behind maintenance");
+         }
+
+         const auto lookupKey = MakeCacheKey(imagePath, 72);
+         coalescingScheduler.Schedule(72, 1, {{0, lookupKey, 0}});
+         const ULONGLONG lookupQueueDeadline = GetTickCount64() + 5000;
+         bool lookupQueued = false;
+         while (GetTickCount64() < lookupQueueDeadline)
+         {
+             const auto runtimeStatistics = coalescingScheduler.GetRuntimeStatistics();
+             if (runtimeStatistics.inflightDecodeCount == 1
+                 && runtimeStatistics.activeWorkerCount == 0
+                 && runtimeStatistics.pendingJobCount == 0)
+             {
+                 lookupQueued = true;
+                 break;
+             }
+             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+         }
+         if (!lookupQueued)
+         {
+             releasePersistenceBarrier();
+             Expect(false, "Thumbnail disk lookup was not queued behind cache control jobs");
+         }
+         coalescingScheduler.SetDiskCacheEnabled(false);
+         releasePersistenceBarrier();
+
+         bool controlJobsCompleted = false;
+         {
+             std::unique_lock lock(controlResults->mutex);
+             controlJobsCompleted = controlResults->condition.wait_for(lock, std::chrono::seconds(5), [&]()
+             {
+                 return controlResults->maintenanceCompleted && controlResults->statisticsCompleted;
+             });
+         }
+         Expect(controlJobsCompleted, "Persistent cache control jobs timed out behind the thumbnail lookup");
+         {
+             std::scoped_lock lock(controlResults->mutex);
+             Expect(controlResults->maintenanceSucceeded, "Queued persistent cache maintenance failed");
+             Expect(controlResults->statisticsSucceeded, "Queued persistent cache statistics failed");
+             Expect(controlResults->lookupsAtMaintenance == diskLookupCountBefore
+                        && controlResults->lookupsAtStatistics == diskLookupCountBefore,
+                    "A newer thumbnail lookup leapfrogged queued cache control jobs");
+         }
+
+         const ULONGLONG lookupCompletionDeadline = GetTickCount64() + 5000;
+         bool diskLookupCompleted = false;
+         while (GetTickCount64() < lookupCompletionDeadline)
+         {
+             if (readDiskLookupCount() > diskLookupCountBefore)
+             {
+                 diskLookupCompleted = true;
+                 break;
+             }
+             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+         }
+         Expect(diskLookupCompleted, "Queued thumbnail disk lookup did not run after cache control jobs");
 
          std::mutex completionMutex;
          std::condition_variable completionCondition;

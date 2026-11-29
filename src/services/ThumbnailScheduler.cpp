@@ -584,7 +584,15 @@ namespace hyperbrowse::services
             job.kind = DiskPersistenceJob::Kind::Lookup;
             job.lookupJob = std::move(lookupJob);
             job.enqueuedTickCount = GetTickCount64();
-            pendingDiskPersistence_.push_front(std::move(job));
+            if (pendingDiskPersistenceControlJobCount_ == 0)
+            {
+                pendingDiskPersistence_.push_front(std::move(job));
+            }
+            else
+            {
+                // Keep later lookups from leapfrogging queued cache administration.
+                pendingDiskPersistence_.push_back(std::move(job));
+            }
             util::RecordMaximum(L"persistent_cache.queue_depth", pendingDiskPersistence_.size());
         }
         diskPersistenceAvailable_.notify_one();
@@ -622,6 +630,12 @@ namespace hyperbrowse::services
 
                 job = std::move(pendingDiskPersistence_.front());
                 pendingDiskPersistence_.pop_front();
+                if (job.kind == DiskPersistenceJob::Kind::Statistics
+                    || job.kind == DiskPersistenceJob::Kind::Compact
+                    || job.kind == DiskPersistenceJob::Kind::Purge)
+                {
+                    --pendingDiskPersistenceControlJobCount_;
+                }
             }
 
             if (job.enqueuedTickCount != 0)
@@ -915,6 +929,7 @@ namespace hyperbrowse::services
             job.statisticsCallback = std::move(callback);
             job.enqueuedTickCount = GetTickCount64();
             pendingDiskPersistence_.push_back(std::move(job));
+            ++pendingDiskPersistenceControlJobCount_;
             util::RecordMaximum(L"persistent_cache.queue_depth", pendingDiskPersistence_.size());
         }
         diskPersistenceAvailable_.notify_one();
@@ -940,6 +955,7 @@ namespace hyperbrowse::services
             job.operationCallback = std::move(callback);
             job.enqueuedTickCount = GetTickCount64();
             pendingDiskPersistence_.push_back(std::move(job));
+            ++pendingDiskPersistenceControlJobCount_;
             util::RecordMaximum(L"persistent_cache.queue_depth", pendingDiskPersistence_.size());
         }
         diskPersistenceAvailable_.notify_one();

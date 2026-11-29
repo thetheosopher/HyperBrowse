@@ -210,6 +210,7 @@ namespace hyperbrowse::services
         mutable std::mutex diskPersistenceMutex_;
         std::condition_variable diskPersistenceAvailable_;
         std::deque<DiskPersistenceJob> pendingDiskPersistence_;
+        std::size_t pendingDiskPersistenceControlJobCount_{};
         bool diskPersistenceShuttingDown_{};
         std::thread diskPersistenceWorker_;
         util::ResourceProfile resourceProfile_{util::ResourceProfile::Balanced};
