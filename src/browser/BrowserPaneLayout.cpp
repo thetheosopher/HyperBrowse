@@ -63,6 +63,7 @@ namespace
         int maximumRating{5};
         bool ratedOnly{};
         bool unratedOnly{};
+        bool rejectedOnly{};
     };
 
     std::vector<std::wstring> SplitWhitespaceTerms(std::wstring_view query)
@@ -120,6 +121,11 @@ namespace
         if (value == L"unrated")
         {
             filter->unratedOnly = true;
+            return true;
+        }
+        if (value == L"reject" || value == L"rejected")
+        {
+            filter->rejectedOnly = true;
             return true;
         }
 
@@ -243,16 +249,22 @@ namespace
             }
         }
 
+        const bool rejected = userMetadata.rating == -1;
         const int rating = std::clamp(userMetadata.rating, 0, 5);
+        if (filter.rejectedOnly && !rejected)
+        {
+            return false;
+        }
         if (filter.ratedOnly && rating <= 0)
         {
             return false;
         }
-        if (filter.unratedOnly && rating > 0)
+        if (filter.unratedOnly && (rating > 0 || rejected))
         {
             return false;
         }
-        if (filter.ratingFilterEnabled && (rating < filter.minimumRating || rating > filter.maximumRating))
+        if (filter.ratingFilterEnabled
+            && (rejected || rating < filter.minimumRating || rating > filter.maximumRating))
         {
             return false;
         }
@@ -635,12 +647,6 @@ namespace hyperbrowse::browser
         {
             const BrowserItem& lhs = items[static_cast<std::size_t>(lhsIndex)];
             const BrowserItem& rhs = items[static_cast<std::size_t>(rhsIndex)];
-            const services::UserMetadataEntry lhsUserMetadata = userMetadataStore_
-                ? userMetadataStore_->EntryForPath(lhs.filePath)
-                : services::UserMetadataEntry{};
-            const services::UserMetadataEntry rhsUserMetadata = userMetadataStore_
-                ? userMetadataStore_->EntryForPath(rhs.filePath)
-                : services::UserMetadataEntry{};
 
             auto tieBreakByName = [&]() -> bool
             {
@@ -718,10 +724,16 @@ namespace hyperbrowse::browser
                 }
                 case BrowserSortMode::Rating:
                 {
-                    const int lhsRating = std::clamp(lhsUserMetadata.rating, 0, 5);
-                    const int rhsRating = std::clamp(rhsUserMetadata.rating, 0, 5);
-                    const bool lhsHas = lhsRating > 0;
-                    const bool rhsHas = rhsRating > 0;
+                    const services::UserMetadataEntry lhsMetadata = userMetadataStore_
+                        ? userMetadataStore_->EntryForPath(lhs.filePath)
+                        : services::UserMetadataEntry{};
+                    const services::UserMetadataEntry rhsMetadata = userMetadataStore_
+                        ? userMetadataStore_->EntryForPath(rhs.filePath)
+                        : services::UserMetadataEntry{};
+                    const int lhsRating = lhsMetadata.rating;
+                    const int rhsRating = rhsMetadata.rating;
+                    const bool lhsHas = lhsRating != 0;
+                    const bool rhsHas = rhsRating != 0;
                     if (lhsHas != rhsHas)
                     {
                         return lhsHas;
@@ -734,14 +746,20 @@ namespace hyperbrowse::browser
                 }
                 case BrowserSortMode::Tags:
                 {
-                    const bool lhsHas = !lhsUserMetadata.tags.empty();
-                    const bool rhsHas = !rhsUserMetadata.tags.empty();
+                    const services::UserMetadataEntry lhsMetadata = userMetadataStore_
+                        ? userMetadataStore_->EntryForPath(lhs.filePath)
+                        : services::UserMetadataEntry{};
+                    const services::UserMetadataEntry rhsMetadata = userMetadataStore_
+                        ? userMetadataStore_->EntryForPath(rhs.filePath)
+                        : services::UserMetadataEntry{};
+                    const bool lhsHas = !lhsMetadata.tags.empty();
+                    const bool rhsHas = !rhsMetadata.tags.empty();
                     if (lhsHas != rhsHas)
                     {
                         return lhsHas;
                     }
 
-                    const int tagCompare = CompareCaseInsensitive(lhsUserMetadata.tags, rhsUserMetadata.tags);
+                    const int tagCompare = CompareCaseInsensitive(lhsMetadata.tags, rhsMetadata.tags);
                     if (tagCompare != 0)
                     {
                         return sortAscending_ ? tagCompare < 0 : tagCompare > 0;

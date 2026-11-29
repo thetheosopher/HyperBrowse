@@ -84,6 +84,16 @@ conversion, and low-friction culling.
   - EXIF
   - IPTC
   - XMP
+- NEF/NRW sibling XMP sidecars support ratings, tags/keywords, color labels,
+  title, description, creator, and copyright. Present sidecar ratings and
+  keywords override app-local values; absent ones fall back to local metadata.
+  Descriptive sidecar values override corresponding embedded metadata, which
+  remains the fallback when a sidecar omits them. An explicit XMP rating of
+  `0` or an empty keyword list remains meaningful; Reject maps to XMP rating
+  `-1`, while Pick is app-local only.
+- XMP sidecars are read and written asynchronously, can be backfilled with
+  missing ratings and keywords from local metadata, and follow supported
+  NEF/NRW file operations. `.xmp` is not a browsable image format.
 - JPEG EXIF orientation handling
 - Background prefetch of next/previous viewer images
 - Dark mode and light mode
@@ -374,6 +384,16 @@ Support:
 ## 10. Metadata
 
 Expose EXIF, IPTC, and XMP data where available.
+
+For NEF and NRW, read and write a sibling `.xmp` sidecar for ratings, keywords,
+color labels, title, description, creator, and copyright. Sidecar ratings and
+keywords take precedence when present, including rating `0` and an explicitly
+empty keyword list; app-local values supply missing ratings and keywords.
+Descriptive sidecar values take precedence over corresponding embedded
+metadata, which remains the fallback when omitted. Reject is represented by
+XMP rating `-1`, and Pick remains local-only. Read/write and backfill work runs
+asynchronously; sidecars follow supported copy, move, rename, and delete
+operations.
 
 ### Metadata surfaces
 - details/list view columns where practical

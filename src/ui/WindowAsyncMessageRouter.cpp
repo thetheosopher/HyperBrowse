@@ -88,10 +88,14 @@ namespace hyperbrowse::ui
             return Invoke(handlers_.onImageCommand, lParam);
         case services::FileOperationService::kMessageId:
             return Invoke(handlers_.onFileOperation, lParam);
+        case services::FileOperationService::kConflictPlanMessageId:
+            return Invoke(handlers_.onFileOperationConflictPlan, lParam);
         case services::FileOperationService::kProgressMessageId:
             return Invoke(handlers_.onFileOperationProgress, lParam);
         case services::UserMetadataStore::kMessageId:
             return Invoke(handlers_.onUserMetadataSaveError);
+        case services::UserMetadataStore::kXmpSidecarMessageId:
+            return Invoke(handlers_.onXmpSidecarUpdate, lParam);
         case SavedSearchController::kChangedMessage:
             return Invoke(handlers_.onSavedSearchChanged);
         case services::ThumbnailScheduler::kMessageId:

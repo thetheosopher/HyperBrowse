@@ -509,12 +509,23 @@ namespace
 
             void RunSavedSearchFilterScenario(HINSTANCE instance)
     {
+        TempFolder images(gSmokeCacheDirectory, L"saved-search-filter-images");
+        for (const wchar_t* fileName : {
+                 L"keeper.nef", L"unrated.nrw", L"rejected.arw", L"keeper.jpg", L"raw-in-name.png"})
+        {
+            images.WriteFile(fileName, 1);
+        }
+
+        const fs::path keeperRawPath = images.Root() / L"keeper.nef";
+        const fs::path keeperJpegPath = images.Root() / L"keeper.jpg";
+        const fs::path rejectedRawPath = images.Root() / L"rejected.arw";
         hyperbrowse::services::UserMetadataStore metadata(
             (gSmokeCacheDirectory / L"saved-search-filter-metadata").wstring());
-        metadata.SetRating({L"C:\\SavedSearch\\keeper.nef"}, 5);
-        metadata.SetTags({L"C:\\SavedSearch\\keeper.nef"}, L"keeper");
-        metadata.SetRating({L"C:\\SavedSearch\\keeper.jpg"}, 4);
-        metadata.SetTags({L"C:\\SavedSearch\\keeper.jpg"}, L"keeper");
+        metadata.SetRating({keeperRawPath.wstring()}, 5);
+        metadata.SetTags({keeperRawPath.wstring()}, L"keeper");
+        metadata.SetRating({keeperJpegPath.wstring()}, 4);
+        metadata.SetTags({keeperJpegPath.wstring()}, L"keeper");
+        metadata.SetRating({rejectedRawPath.wstring()}, -1);
         std::wstring error;
         Expect(metadata.Flush(std::chrono::seconds(5), &error),
                "Saved-search filter fixture metadata did not persist");
@@ -527,13 +538,13 @@ namespace
 
         hyperbrowse::browser::BrowserModel model;
         std::vector<hyperbrowse::browser::BrowserItem> items{
-            {L"keeper.nef", L"C:\\SavedSearch\\keeper.nef", L"NEF"},
-            {L"unrated.nrw", L"C:\\SavedSearch\\unrated.nrw", L".NRW"},
-            {L"unrated.arw", L"C:\\SavedSearch\\unrated.arw", L"arw"},
-            {L"keeper.jpg", L"C:\\SavedSearch\\keeper.jpg", L"JPG"},
-            {L"raw-in-name.png", L"C:\\SavedSearch\\raw-in-name.png", L"PNG"},
+            {L"keeper.nef", keeperRawPath.wstring(), L"NEF"},
+            {L"unrated.nrw", (images.Root() / L"unrated.nrw").wstring(), L".NRW"},
+            {L"rejected.arw", rejectedRawPath.wstring(), L"arw"},
+            {L"keeper.jpg", keeperJpegPath.wstring(), L"JPG"},
+            {L"raw-in-name.png", (images.Root() / L"raw-in-name.png").wstring(), L"PNG"},
         };
-        model.Reset(L"C:\\SavedSearch", false);
+        model.Reset(images.Root().wstring(), false);
         model.AppendItems(std::move(items), 5, 0);
         model.Complete();
         pane.SetUserMetadataStore(&metadata);
@@ -549,7 +560,8 @@ namespace
         Expect(pane.GetFilterQuery() == L"TYPE:RAW", "Type filter did not preserve trimmed query text");
         expectCount(L"type:nef", 1, "Exact type filter included another RAW extension");
         expectCount(L"type:.NRW", 1, "Dotted case-insensitive type filter did not match NRW");
-        expectCount(L"type:raw rating:unrated", 2, "RAW type did not compose with unrated filtering");
+        expectCount(L"type:raw rating:unrated", 1, "Rejected RAW images were included in unrated filtering");
+        expectCount(L"type:raw rating:rejected", 1, "Rejected RAW filtering missed the rejected image");
         expectCount(L"type:raw rating:>=4 tag:keeper", 1, "RAW type did not compose with rating and tags");
         expectCount(L"type:jpg tag:keeper", 1, "Exact type did not compose with tags");
         expectCount(L"type:raw type:nef", 1, "Repeated type terms were not conjunctive");

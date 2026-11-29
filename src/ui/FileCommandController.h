@@ -70,6 +70,10 @@ namespace hyperbrowse::ui
             CommandHandler onSelectAll;
             CommandHandler onProperties;
             CommandHandler onEditTags;
+            IntHandler onSetColorLabel;
+            CommandHandler onTogglePick;
+            CommandHandler onEditXmpMetadata;
+            CommandHandler onBackfillXmp;
             IntHandler onRotateJpeg;
             BatchConvertHandler onBatchConvert;
             CommandHandler onCancelBatchConvert;

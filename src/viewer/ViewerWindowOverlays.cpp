@@ -157,6 +157,7 @@ namespace hyperbrowse::viewer
         const LONG margin = static_cast<LONG>(std::lround(16 * scale));
         const LONG availableWidth = (std::max)(0L, viewport.cx - 2 * margin);
         const LONG availableHeight = (std::max)(0L, viewport.cy - 2 * margin);
+        constexpr float metadataPanelHeightRatio = 0.8f;
         const auto width = [&](float value)
         {
             return (std::min)(availableWidth, static_cast<LONG>(std::lround(value * metrics.overlayWidthScale)));
@@ -166,7 +167,7 @@ namespace hyperbrowse::viewer
             {width(560), height(metrics.topPanelPaddingY * 2 + metrics.topNameHeight + metrics.topInfoHeight)},
             {width(380), height(metrics.bottomPanelPaddingY * 2 + metrics.bottomInfoHeight)},
             {width(420), (std::max)(height(metrics.topNameHeight + metrics.metadataFontSize * 2 + metrics.metadataPanelPadding * 2),
-                (std::min)(availableHeight, height(340 * scale + metrics.metadataFontSize * 4)))},
+                (std::min)(availableHeight, height(availableHeight * metadataPanelHeightRatio)))},
             {width(320), height(170 * scale)},
         }};
     }

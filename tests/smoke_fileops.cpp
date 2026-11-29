@@ -242,6 +242,12 @@ namespace hyperbrowse::tests::smoke
         Expect(state->fileOperationResult.update.createdPaths.size() == 1
                    && fs::equivalent(state->fileOperationResult.update.createdPaths.front(), renamedPath),
                "File rename operation did not report the created path");
+        Expect(state->fileOperationResult.update.createdPathStates.size() == 1
+                   && state->fileOperationResult.update.createdPathStates.front().valid
+                   && hyperbrowse::ui::FileOperationPathStatesMatch(
+                       state->fileOperationResult.update.createdPaths,
+                       state->fileOperationResult.update.createdPathStates),
+               "File operation service did not capture the result identity before posting completion");
 
         hyperbrowse::ui::FileOperationPathState renamedState;
         Expect(hyperbrowse::ui::TryCaptureFileOperationPathState(renamedPath.wstring(), &renamedState)
@@ -254,6 +260,65 @@ namespace hyperbrowse::tests::smoke
                    {renamedPath.wstring()},
                    {renamedState}),
                "File-operation journal identity accepted an externally changed result");
+    }
+
+    void RunFileOperationProgressScenario(HWND hwnd, TestWindowState* state)
+    {
+        constexpr std::size_t kFileCount = 512;
+        TempFolder root(L"HyperBrowseFileOperationProgress");
+        const fs::path destinationFolder = root.Root() / L"destination";
+        fs::create_directories(destinationFolder);
+
+        std::vector<std::wstring> sourcePaths;
+        sourcePaths.reserve(kFileCount);
+        for (std::size_t index = 0; index < kFileCount; ++index)
+        {
+            const std::wstring fileName = L"file-" + std::to_wstring(index) + L".bin";
+            root.WriteFile(fileName, 1);
+            sourcePaths.push_back((root.Root() / fileName).wstring());
+        }
+
+        hyperbrowse::services::FileOperationService service;
+        state->fileOperationResult = {};
+        state->fileOperationConflictPlanCompleted = false;
+        state->expectedConflictPlanRequestId = service.StartConflictPlanning(
+            hwnd,
+            sourcePaths,
+            destinationFolder.wstring());
+        Expect(PumpMessagesUntil([&]() { return state->fileOperationConflictPlanCompleted; }, 15000),
+               "Bulk destination conflict planning timed out");
+        Expect(!state->fileOperationConflictPlanUpdate.cancelled
+                   && state->fileOperationConflictPlanUpdate.message.empty()
+                   && state->fileOperationConflictPlanUpdate.conflictPlan.conflictCount == 0
+                   && state->fileOperationConflictPlanUpdate.conflictPlan.targetLeafNames.size() == kFileCount,
+               "Bulk destination conflict planning did not return a complete conflict-free plan");
+
+        state->fileOperationProgressMessageCount = 0;
+        state->fileOperationProgressValuesValid = true;
+        state->fileOperationResult.expectedRequestId = service.Start(
+            hwnd,
+            nullptr,
+            hyperbrowse::services::FileOperationType::Move,
+            std::move(sourcePaths),
+            destinationFolder.wstring(),
+            hyperbrowse::services::FileConflictPolicy::PromptShell);
+
+        Expect(PumpMessagesUntil([&]() { return state->fileOperationResult.completed; }, 15000),
+               "Bulk file move timed out");
+        const auto& update = state->fileOperationResult.update;
+        Expect(update.succeededSourcePaths.size() == kFileCount
+                   && update.createdPaths.size() == kFileCount
+                   && update.createdPathStates.size() == kFileCount
+                   && std::all_of(update.createdPathStates.begin(), update.createdPathStates.end(), [](const auto& pathState)
+                   {
+                       return pathState.valid;
+                   }),
+               "Bulk file move did not return valid destination identities for undo and metadata reconciliation");
+        Expect(state->fileOperationProgressMessageCount > 0
+                   && state->fileOperationProgressMessageCount <= 101
+                   && state->fileOperationProgressValuesValid,
+               "Bulk file move progress was missing, unbounded, or reported invalid totals");
+        service.Shutdown();
     }
 
     void RunFileOperationShutdownScenario()

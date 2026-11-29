@@ -149,6 +149,24 @@ namespace hyperbrowse::ui
             return Invoke(handlers_.onProperties);
         case ID_FILE_EDIT_TAGS:
             return Invoke(handlers_.onEditTags);
+        case ID_FILE_SET_COLOR_LABEL_CLEAR:
+            return Invoke(handlers_.onSetColorLabel, 0);
+        case ID_FILE_SET_COLOR_LABEL_RED:
+            return Invoke(handlers_.onSetColorLabel, 1);
+        case ID_FILE_SET_COLOR_LABEL_YELLOW:
+            return Invoke(handlers_.onSetColorLabel, 2);
+        case ID_FILE_SET_COLOR_LABEL_GREEN:
+            return Invoke(handlers_.onSetColorLabel, 3);
+        case ID_FILE_SET_COLOR_LABEL_BLUE:
+            return Invoke(handlers_.onSetColorLabel, 4);
+        case ID_FILE_SET_COLOR_LABEL_PURPLE:
+            return Invoke(handlers_.onSetColorLabel, 5);
+        case ID_FILE_TOGGLE_PICK:
+            return Invoke(handlers_.onTogglePick);
+        case ID_FILE_EDIT_XMP_METADATA:
+            return Invoke(handlers_.onEditXmpMetadata);
+        case ID_FILE_BACKFILL_XMP:
+            return Invoke(handlers_.onBackfillXmp);
         case ID_FILE_ROTATE_JPEG_LEFT:
             return Invoke(handlers_.onRotateJpeg, -1);
         case ID_FILE_ROTATE_JPEG_RIGHT:

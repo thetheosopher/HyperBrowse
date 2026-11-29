@@ -215,6 +215,11 @@ namespace hyperbrowse::tests::smoke
         ThumbnailResult thumbnailResult;
         FolderTreeEnumerationResult folderTreeEnumerationResult;
         FileOperationResult fileOperationResult;
+        std::uint64_t expectedConflictPlanRequestId{};
+        bool fileOperationConflictPlanCompleted{};
+        hyperbrowse::services::FileOperationConflictPlanUpdate fileOperationConflictPlanUpdate;
+        std::size_t fileOperationProgressMessageCount{};
+        bool fileOperationProgressValuesValid{true};
         BatchConvertResult batchConvertResult;
         ImageCommandResult imageCommandResult;
         int viewerStartFolderSlideshowRequests{};
@@ -826,6 +831,36 @@ namespace hyperbrowse::tests::smoke
             default:
                 return 0;
             }
+        }
+
+        if (message == hyperbrowse::services::FileOperationService::kConflictPlanMessageId)
+        {
+            std::unique_ptr<hyperbrowse::services::FileOperationConflictPlanUpdate> update(
+                reinterpret_cast<hyperbrowse::services::FileOperationConflictPlanUpdate*>(lParam));
+            if (state
+                && update
+                && update->requestId == state->expectedConflictPlanRequestId)
+            {
+                state->fileOperationConflictPlanUpdate = std::move(*update);
+                state->fileOperationConflictPlanCompleted = true;
+            }
+            return 0;
+        }
+
+        if (message == hyperbrowse::services::FileOperationService::kProgressMessageId)
+        {
+            std::unique_ptr<hyperbrowse::services::FileOperationProgress> progress(
+                reinterpret_cast<hyperbrowse::services::FileOperationProgress*>(lParam));
+            if (state
+                && progress
+                && progress->requestId == state->fileOperationResult.expectedRequestId)
+            {
+                ++state->fileOperationProgressMessageCount;
+                state->fileOperationProgressValuesValid = state->fileOperationProgressValuesValid
+                    && progress->total > 0
+                    && progress->completed <= progress->total;
+            }
+            return 0;
         }
 
         if (message == hyperbrowse::services::FileOperationService::kMessageId)

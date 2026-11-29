@@ -399,6 +399,10 @@ namespace
 
     int RatingFromCommandId(UINT commandId)
     {
+        if (commandId == ID_FILE_SET_RATING_REJECT)
+        {
+            return -1;
+        }
         if (commandId < ID_FILE_SET_RATING_0 || commandId > ID_FILE_SET_RATING_5)
         {
             return 0;
@@ -409,7 +413,8 @@ namespace
 
     bool IsRatingCommand(UINT commandId)
     {
-        return commandId >= ID_FILE_SET_RATING_0 && commandId <= ID_FILE_SET_RATING_5;
+        return (commandId >= ID_FILE_SET_RATING_0 && commandId <= ID_FILE_SET_RATING_5)
+            || commandId == ID_FILE_SET_RATING_REJECT;
     }
 }
 
@@ -465,6 +470,7 @@ namespace hyperbrowse::ui
         messageHandlers.onBatchConvert = std::bind_front(&MainWindow::OnBatchConvertMessage, this);
         messageHandlers.onImageCommand = std::bind_front(&MainWindow::OnImageCommandMessage, this);
         messageHandlers.onFileOperation = std::bind_front(&MainWindow::OnFileOperationMessage, this);
+        messageHandlers.onFileOperationConflictPlan = std::bind_front(&MainWindow::OnFileOperationConflictPlanMessage, this);
         messageHandlers.onFileOperationProgress = std::bind_front(&MainWindow::OnFileOperationProgressMessage, this);
         messageHandlers.onUserMetadataSaveError = [this]()
         {
@@ -473,6 +479,30 @@ namespace hyperbrowse::ui
             {
                 const std::wstring message = L"HyperBrowse could not save ratings and tags. Your current changes remain available while the application is open, and the next edit will retry the save.\n\n" + error;
                 MessageBoxW(hwnd_, message.c_str(), L"Ratings and tags were not saved", MB_OK | MB_ICONWARNING);
+            }
+            return static_cast<LRESULT>(0);
+        };
+        messageHandlers.onXmpSidecarUpdate = [this](LPARAM lParam)
+        {
+            std::unique_ptr<services::UserMetadataSidecarUpdate> update(
+                reinterpret_cast<services::UserMetadataSidecarUpdate*>(lParam));
+            if (!update)
+            {
+                return static_cast<LRESULT>(0);
+            }
+
+            if (browserPaneController_ && !update->imagePaths.empty())
+            {
+                browserPaneController_->InvalidateMediaCacheForPaths(update->imagePaths);
+                RefreshBrowserPane();
+            }
+            UpdateMenuState();
+            if (!update->errorMessage.empty() && hwnd_)
+            {
+                const std::wstring message =
+                    L"The image file operation or metadata edit completed, but an XMP sidecar could not be updated.\n\n"
+                    + update->errorMessage;
+                MessageBoxW(hwnd_, message.c_str(), L"XMP Sidecar Update Failed", MB_OK | MB_ICONWARNING);
             }
             return static_cast<LRESULT>(0);
         };
@@ -826,6 +856,10 @@ namespace hyperbrowse::ui
         };
         fileCommandHandlers.onProperties = std::bind_front(&MainWindow::ShowSelectedFileProperties, this);
         fileCommandHandlers.onEditTags = std::bind_front(&MainWindow::EditSelectionTags, this);
+        fileCommandHandlers.onSetColorLabel = std::bind_front(&MainWindow::SetSelectionColorLabel, this);
+        fileCommandHandlers.onTogglePick = std::bind_front(&MainWindow::ToggleSelectionPick, this);
+        fileCommandHandlers.onEditXmpMetadata = std::bind_front(&MainWindow::EditSelectionXmpMetadata, this);
+        fileCommandHandlers.onBackfillXmp = std::bind_front(&MainWindow::BackfillSelectionXmp, this);
         fileCommandHandlers.onRotateJpeg = std::bind_front(&MainWindow::AdjustSelectedJpegOrientation, this);
         fileCommandHandlers.onBatchConvert = std::bind_front(&MainWindow::StartBatchConvert, this);
         fileCommandHandlers.onCancelBatchConvert = [this]
@@ -1699,6 +1733,7 @@ namespace hyperbrowse::ui
         HMENU batchConvertSelectionMenu = CreatePopupMenu();
         HMENU batchConvertFolderMenu = CreatePopupMenu();
         HMENU ratingMenu = CreatePopupMenu();
+        HMENU colorLabelMenu = CreatePopupMenu();
         HMENU viewMenu = viewMenu_;
         HMENU editMenu = editMenu_;
         HMENU sortMenu = CreatePopupMenu();
@@ -1707,7 +1742,7 @@ namespace hyperbrowse::ui
         HMENU diagnosticsMenu = CreatePopupMenu();
         HMENU helpMenu = helpMenu_;
 
-        if (!menu_ || !fileMenu_ || !editMenu_ || !viewMenu_ || !toolsMenu_ || !helpMenu_ || !openRecentFolderMenu_ || !savedSearchMenu_ || !copySelectionToMenu_ || !moveSelectionToMenu_ || !fileMetadataMenu || !fileOrganizeMenu || !fileConvertMenu || !batchConvertSelectionMenu || !batchConvertFolderMenu || !ratingMenu || !sortMenu || !thumbnailSizeMenu || !slideshowMenu || !diagnosticsMenu)
+        if (!menu_ || !fileMenu_ || !editMenu_ || !viewMenu_ || !toolsMenu_ || !helpMenu_ || !openRecentFolderMenu_ || !savedSearchMenu_ || !copySelectionToMenu_ || !moveSelectionToMenu_ || !fileMetadataMenu || !fileOrganizeMenu || !fileConvertMenu || !batchConvertSelectionMenu || !batchConvertFolderMenu || !ratingMenu || !colorLabelMenu || !sortMenu || !thumbnailSizeMenu || !slideshowMenu || !diagnosticsMenu)
         {
             return false;
         }
@@ -1750,8 +1785,20 @@ namespace hyperbrowse::ui
         AppendMenuW(ratingMenu, MF_STRING, ID_FILE_SET_RATING_3, L"&3 Stars");
         AppendMenuW(ratingMenu, MF_STRING, ID_FILE_SET_RATING_4, L"&4 Stars");
         AppendMenuW(ratingMenu, MF_STRING, ID_FILE_SET_RATING_5, L"&5 Stars");
+        AppendMenuW(ratingMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(ratingMenu, MF_STRING, ID_FILE_SET_RATING_REJECT, L"&Reject");
         AppendMenuW(fileMetadataMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(ratingMenu), L"Set &Rating");
+        AppendMenuW(colorLabelMenu, MF_STRING, ID_FILE_SET_COLOR_LABEL_CLEAR, L"&Clear Color Label");
+        AppendMenuW(colorLabelMenu, MF_STRING, ID_FILE_SET_COLOR_LABEL_RED, L"&Red");
+        AppendMenuW(colorLabelMenu, MF_STRING, ID_FILE_SET_COLOR_LABEL_YELLOW, L"&Yellow");
+        AppendMenuW(colorLabelMenu, MF_STRING, ID_FILE_SET_COLOR_LABEL_GREEN, L"&Green");
+        AppendMenuW(colorLabelMenu, MF_STRING, ID_FILE_SET_COLOR_LABEL_BLUE, L"&Blue");
+        AppendMenuW(colorLabelMenu, MF_STRING, ID_FILE_SET_COLOR_LABEL_PURPLE, L"&Purple");
+        AppendMenuW(fileMetadataMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(colorLabelMenu), L"Set Color &Label");
+        AppendMenuW(fileMetadataMenu, MF_STRING, ID_FILE_TOGGLE_PICK, L"&Toggle Pick");
         AppendMenuW(fileMetadataMenu, MF_STRING, ID_FILE_EDIT_TAGS, L"Edit &Tags...");
+        AppendMenuW(fileMetadataMenu, MF_STRING, ID_FILE_EDIT_XMP_METADATA, L"Edit XMP &Fields...");
+        AppendMenuW(fileMetadataMenu, MF_STRING, ID_FILE_BACKFILL_XMP, L"Backfill XMP Ratings and &Tags");
         AppendMenuW(editMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(fileMetadataMenu), L"&Metadata");
 
         AppendMenuW(fileOrganizeMenu, MF_STRING, ID_FILE_RENAME_SELECTED, L"Re&name...\tF2");

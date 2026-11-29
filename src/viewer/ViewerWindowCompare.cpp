@@ -13,6 +13,11 @@ namespace
         std::shared_ptr<const hyperbrowse::cache::CachedThumbnail> image;
         std::wstring errorMessage;
     };
+
+    std::wstring CompareRatingLabel(int rating)
+    {
+        return rating == -1 ? L"Rejected" : std::to_wstring(rating) + L"/5";
+    }
 }
 
 namespace hyperbrowse::viewer
@@ -761,8 +766,7 @@ namespace hyperbrowse::viewer
                 const browser::BrowserItem& item = items_[static_cast<std::size_t>(tile.itemIndex)];
                 std::wstring label = item.fileName;
                 label.append(L"   Rating: ");
-                label.append(std::to_wstring(tile.metadata.rating));
-                label.append(L"/5");
+                label.append(CompareRatingLabel(tile.metadata.rating));
                 if (!tile.metadata.tags.empty())
                 {
                     label.append(L"   ");
@@ -944,7 +948,7 @@ namespace hyperbrowse::viewer
             {
                 const browser::BrowserItem& item = items_[static_cast<std::size_t>(tile.itemIndex)];
                 std::wstring label = item.fileName + L"   Rating: "
-                    + std::to_wstring(tile.metadata.rating) + L"/5";
+                    + CompareRatingLabel(tile.metadata.rating);
                 if (!tile.metadata.tags.empty())
                 {
                     label.append(L"   " + tile.metadata.tags);

@@ -60,7 +60,16 @@ namespace hyperbrowse::ui
         const bool hasSelectedJpeg = HasSelectedJpegItems();
         const bool hasSecondaryMonitor = FindAlternateMonitorForWindow(hwnd_) != nullptr;
         const bool allowMetadataEdit = hasSelection && !fileOperationActive_;
-        const int commonSelectionRating = hasSelection ? CommonSelectionRating() : -1;
+        const bool hasXmpSelection = SelectedPathsSupportXmpSidecars();
+        const bool allowXmpSelectionEdit = hasXmpSelection && !fileOperationActive_;
+        const bool allowXmpMetadataEdit = hasSingleSelection && hasXmpSelection && !fileOperationActive_;
+        const int commonSelectionRating = hasSelection ? CommonSelectionRating(false) : -2;
+        const std::optional<std::wstring> commonSelectionColorLabel = hasXmpSelection
+            ? CommonSelectionColorLabel()
+            : std::nullopt;
+        const std::optional<bool> commonSelectionPicked = hasSelection
+            ? CommonSelectionPicked()
+            : std::nullopt;
         const browser::ThumbnailSizePreset thumbnailSizePreset = browserPaneController_
             ? browserPaneController_->GetThumbnailSizePreset()
             : thumbnailSizePreset_;
@@ -102,6 +111,12 @@ namespace hyperbrowse::ui
         EnableMenuItem(menu_, ID_FILE_BATCH_RENAME_SELECTION, MF_BYCOMMAND | (hasBatchRenameSelection && !fileOperationActive_ ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(menu_, ID_FILE_PROPERTIES, MF_BYCOMMAND | (hasSelection ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(menu_, ID_FILE_EDIT_TAGS, MF_BYCOMMAND | (allowMetadataEdit ? MF_ENABLED : MF_GRAYED));
+        EnableMenuItem(menu_, ID_FILE_TOGGLE_PICK, MF_BYCOMMAND | (allowMetadataEdit ? MF_ENABLED : MF_GRAYED));
+        CheckMenuItem(menu_,
+                      ID_FILE_TOGGLE_PICK,
+                      MF_BYCOMMAND | (commonSelectionPicked.value_or(false) ? MF_CHECKED : MF_UNCHECKED));
+        EnableMenuItem(menu_, ID_FILE_EDIT_XMP_METADATA, MF_BYCOMMAND | (allowXmpMetadataEdit ? MF_ENABLED : MF_GRAYED));
+        EnableMenuItem(menu_, ID_FILE_BACKFILL_XMP, MF_BYCOMMAND | (allowXmpSelectionEdit ? MF_ENABLED : MF_GRAYED));
         for (UINT ratingCommandId = ID_FILE_SET_RATING_0; ratingCommandId <= ID_FILE_SET_RATING_5; ++ratingCommandId)
         {
             EnableMenuItem(menu_, ratingCommandId, MF_BYCOMMAND | (allowMetadataEdit ? MF_ENABLED : MF_GRAYED));
@@ -110,6 +125,30 @@ namespace hyperbrowse::ui
                           MF_BYCOMMAND | (commonSelectionRating >= 0 && ratingCommandId == CommandIdFromRating(commonSelectionRating)
                               ? MF_CHECKED
                               : MF_UNCHECKED));
+        }
+        EnableMenuItem(menu_,
+                       ID_FILE_SET_RATING_REJECT,
+                       MF_BYCOMMAND | (allowMetadataEdit ? MF_ENABLED : MF_GRAYED));
+        CheckMenuItem(menu_,
+                      ID_FILE_SET_RATING_REJECT,
+                      MF_BYCOMMAND | (commonSelectionRating == -1 ? MF_CHECKED : MF_UNCHECKED));
+
+        static constexpr std::array<std::wstring_view, 6> colorLabels{
+            L"", L"Red", L"Yellow", L"Green", L"Blue", L"Purple"};
+        for (UINT colorLabelCommandId = ID_FILE_SET_COLOR_LABEL_CLEAR;
+             colorLabelCommandId <= ID_FILE_SET_COLOR_LABEL_PURPLE;
+             ++colorLabelCommandId)
+        {
+            EnableMenuItem(menu_,
+                           colorLabelCommandId,
+                           MF_BYCOMMAND | (allowXmpSelectionEdit ? MF_ENABLED : MF_GRAYED));
+            const std::size_t labelIndex = static_cast<std::size_t>(
+                colorLabelCommandId - ID_FILE_SET_COLOR_LABEL_CLEAR);
+            const bool isChecked = commonSelectionColorLabel
+                && util::EqualsIgnoreCaseOrdinal(*commonSelectionColorLabel, colorLabels[labelIndex]);
+            CheckMenuItem(menu_,
+                          colorLabelCommandId,
+                          MF_BYCOMMAND | (isChecked ? MF_CHECKED : MF_UNCHECKED));
         }
         EnableMenuItem(menu_, ID_FILE_TOGGLE_CURRENT_FOLDER_FAVORITE_DESTINATION, MF_BYCOMMAND | (hasFolder ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(menu_, ID_FILE_CLEAR_FAVORITE_DESTINATIONS,

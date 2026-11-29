@@ -25,6 +25,7 @@ The reproducible screenshot image set is documented in
 - Default-on SDR color-managed thumbnails, viewer, and all compare tiles use each window's monitor profile. **View > Color Management** is a persisted opt-out; unavailable profiles or transforms preserve existing pixels.
 - Tools > Diagnostics > Snapshot separates HEIC/JPEG XL extension recognition, WIC decoder readiness, and observed thumbnail/full-image results; discovery never installs codecs or guarantees file compatibility.
 - Asynchronous folder enumeration, folder tree loading, metadata extraction, folder watching, and thumbnail scheduling.
+- NEF/NRW XMP sidecars for ratings (including Reject), tags/keywords, color labels, and descriptive fields; Pick remains local to HyperBrowse.
 - WIC decode for JPEG, PNG, GIF, TIFF, WebP, HEIC, and JPEG XL, with HEIC/JPEG XL dependent on compatible Windows codecs; LibRaw-based RAW support and optional nvJPEG acceleration with runtime fallback.
 - Thumbnail and details modes, optional Explorer-style subfolder entries, recursive browsing, sorting, filename/rating/tag/type filtering, named saved searches, thumbnail ratings, and multi-selection workflows.
 - The main-window title identifies the active folder path; the status bar and corresponding menus surface view mode, recursive-browsing, and theme state.
@@ -162,7 +163,7 @@ This release expands HyperBrowse's image-review and desktop file-management work
 | Browser | Explorer-style folder tree, resizable splitter, root-aware clickable breadcrumb with long-path overflow, thumbnail mode, details mode, recursive browsing, live filename/rating/tag/type filter, named saved searches, thumbnail detail toggle with inline star ratings, selected-item info strip, remembered window/folder restore, back-folder history, and folder context workflows for create/rename/delete plus favorite-aware move destinations, in-tree folder drag-drop move, image drag-drop into tree folders, and drag-out to shell-aware apps |
 | Viewer | Separate viewer windows within one HyperBrowse instance, normal Open reuse, explicit Open in New Viewer Window, full-screen open, 2-4 image N-up compare with synchronized zoom and pan, zoom, pan, fit-to-window, 100% view, rotate, edge-hover/click previous-next navigation, configurable file-information, image-status, full-metadata, and RGB-histogram overlays, muted idle-state watermark, slideshow with current-folder launch from the active image, transition styles, and multi-monitor open |
 | Formats | JPEG, PNG, GIF, TIFF, and WebP via WIC; HEIC and JPEG XL via compatible installed WIC codecs with readiness/outcome diagnostics; RAW support for ARW, CR2, CR3, DNG, NEF, NRW, RAF, and RW2 via LibRaw |
-| File workflows | Open, reveal in Explorer, open containing folder, copy path, copy/move/delete, batch rename, multi-file Properties, tags and ratings, EXIF-only JPEG orientation adjustment, and batch convert to JPEG/PNG/TIFF |
+| File workflows | Open, reveal in Explorer, open containing folder, copy path, copy/move/delete, batch rename, multi-file Properties, ratings (including Reject), color labels, tags, local Pick state, NEF/NRW XMP sidecar editing, EXIF-only JPEG orientation adjustment, and batch convert to JPEG/PNG/TIFF |
 | Performance pipeline | Prioritized thumbnail scheduling, profile-scaled browser/viewer lookahead, memory-bounded thumbnail cache, worker-owned persistent disk thumbnail cache with stats/compact/purge and benchmark gates, metadata cache, folder watch refresh, optional GPU-assisted JPEG decode, and an off-by-default performance HUD (`Ctrl+Shift+P`) |
 | Distribution | Debug and Release presets, smoke tests, startup-budget checks, portable layout, installer layout, zipped portable release, Inno Setup 6 installer with per-user or per-machine install mode, and Windows CI artifact validation |
 
@@ -172,7 +173,25 @@ Quick Actions supports saved destinations with one-character shortcuts from digi
 
 In the viewer, press `F7` to move the currently displayed image to a selected favorite or `F8` to copy it. If the image has a paired RAW or JPEG companion, the companion is included in the same operation. With files selected in the main window, the same shortcuts open the chooser for moving or copying the selection. The destination chooser can be dismissed with `Escape`, by clicking outside it, or by making no selection. A successful move advances the viewer; a copy leaves the current image displayed. Press `F4` in the main window to restore the most recently recorded filing position for the current folder. Positions follow renamed or moved folders and keep up to 64 folders; the target must still be present in the current view.
 
-The filter field accepts ordinary filename terms plus `tag:value`, `tags:value`, `rating:rated`, `rating:unrated`, and numeric rating constraints such as `rating:4`, `rating:>=3`, or `rating:<2`. Use `type:raw` for the supported RAW family or an exact extension such as `type:nef`, `type:.nrw`, or `type:jpg`. Terms are case-insensitive and combined with AND, including multiple type terms. Unsupported or empty `type:` tokens remain literal filename terms rather than matching everything. Click the X at the right of a nonempty filter to clear it.
+The filter field accepts ordinary filename terms plus `tag:value`, `tags:value`, `rating:rated`, `rating:unrated`, `rating:reject` or `rating:rejected`, and numeric rating constraints such as `rating:4`, `rating:>=3`, or `rating:<2`. Use `type:raw` for the supported RAW family or an exact extension such as `type:nef`, `type:.nrw`, or `type:jpg`. Terms are case-insensitive and combined with AND, including multiple type terms. Unsupported or empty `type:` tokens remain literal filename terms rather than matching everything. Click the X at the right of a nonempty filter to clear it.
+
+### NEF/NRW XMP sidecars
+
+For `.NEF` and `.NRW` images, HyperBrowse reads and writes a sibling `.xmp`
+file asynchronously. Supported fields are ratings, tags/keywords, color
+labels, title, description, creator, and copyright. Present sidecar ratings
+and keywords take precedence over HyperBrowse's local values; missing ones
+fall back to local metadata. Descriptive sidecar values take precedence over
+corresponding embedded metadata, which remains the fallback when a sidecar
+omits them. An explicit XMP rating of `0` or an empty keyword list is
+preserved as a value, Reject maps to XMP rating `-1`, and Pick stays
+local-only.
+
+Use **Edit > Metadata** to rate, label, pick, edit tags or descriptive XMP
+fields, or backfill missing XMP ratings and tags from local metadata. Sidecars
+follow their NEF/NRW image through copy, move, rename, and delete operations,
+with destination conflicts handled by the file-operation policy. XMP sidecars
+do not appear as browsable images.
 
 ### Saved searches
 

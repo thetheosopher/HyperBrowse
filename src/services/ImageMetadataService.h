@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "browser/BrowserModel.h"
+#include "services/XmpSidecar.h"
 #include "util/PathUtils.h"
 #include "util/ResourceSizing.h"
 
@@ -46,6 +47,11 @@ namespace hyperbrowse::services
         std::wstring author;
         std::wstring keywords;
         std::wstring comment;
+        std::wstring copyright;
+        XmpSidecarMetadata xmpSidecar;
+        bool xmpSidecarChecked{};
+        bool xmpSidecarPresent{};
+        std::wstring xmpSidecarError;
         std::int64_t dateTakenTimestampUtc{};
         std::vector<MetadataPropertyEntry> properties;
     };

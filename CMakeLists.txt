@@ -158,6 +158,7 @@ add_library(HyperBrowseCore STATIC
     src/services/JpegTransformService.cpp
     src/services/ThumbnailScheduler.cpp
     src/services/UserMetadataStore.cpp
+    src/services/XmpSidecar.cpp
     src/services/WicCodecReadinessService.cpp
     src/viewer/CompareSessionPolicy.cpp
     src/render/D2DRenderer.cpp

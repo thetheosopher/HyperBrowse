@@ -456,47 +456,145 @@ namespace hyperbrowse::ui
             return;
         }
 
-        const services::FileConflictPlan conflictPlan = services::PlanDestinationConflicts(
-            sourcePaths,
-            destinationFolder,
-            services::FileConflictPolicy::OverwriteExisting);
-
-        services::FileConflictPolicy conflictPolicy = services::FileConflictPolicy::PromptShell;
-        std::vector<std::wstring> targetLeafNames;
-        if (!PromptForFileConflictPolicy(hwnd_, type, conflictPlan.conflictCount, &conflictPolicy))
+        if (!fileOperationService_)
         {
+            MessageBoxW(hwnd_, L"The file operation service is unavailable.", L"File Operation", MB_OK | MB_ICONERROR);
             return;
         }
 
+        PendingFileOperationConflictPlan pending;
+        pending.type = type;
+        pending.sourcePaths = sourcePaths;
+        pending.destinationFolder = destinationFolder;
+        pending.quickSend = quickSend;
+        pending.requestId = fileOperationService_->StartConflictPlanning(
+            hwnd_,
+            std::move(sourcePaths),
+            std::move(destinationFolder));
+
+        pendingFileOperationConflictPlan_ = std::move(pending);
+        fileOperationActive_ = true;
+        activeFileOperationLabel_ = L"Preparing ";
+        activeFileOperationLabel_.append(services::FileOperationTypeToLabel(type));
+        activeFileOperationLabel_.append(L" ");
+        activeFileOperationLabel_.append(std::to_wstring(pendingFileOperationConflictPlan_->sourcePaths.size()));
+        activeFileOperationLabel_.append(L" item(s)");
+        UpdateTaskbarProgress(0, 1);
+        UpdateStatusText();
+        UpdateMenuState();
+    }
+
+    LRESULT MainWindow::OnFileOperationConflictPlanMessage(LPARAM lParam)
+    {
+        std::unique_ptr<services::FileOperationConflictPlanUpdate> update(
+            reinterpret_cast<services::FileOperationConflictPlanUpdate*>(lParam));
+        if (!update
+            || !pendingFileOperationConflictPlan_
+            || update->requestId != pendingFileOperationConflictPlan_->requestId)
+        {
+            return 0;
+        }
+
+        PendingFileOperationConflictPlan pending = std::move(*pendingFileOperationConflictPlan_);
+        pendingFileOperationConflictPlan_.reset();
+
+        const auto finishPlanning = [this]()
+        {
+            fileOperationActive_ = false;
+            activeFileOperationLabel_.clear();
+            ClearTaskbarProgress();
+            UpdateStatusText();
+            UpdateMenuState();
+            if (closePending_)
+            {
+                closeWaitNoticeShown_ = false;
+                if (hwnd_)
+                {
+                    KillTimer(hwnd_, kFileOperationShutdownTimerId);
+                }
+                closePendingSinceTick_ = 0;
+                viewerPendingOperations_.ClearQueuedDeletes();
+                PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+            }
+        };
+
+        if (update->cancelled)
+        {
+            finishPlanning();
+            return 0;
+        }
+
+        if (!update->message.empty())
+        {
+            const bool closing = closePending_;
+            finishPlanning();
+            if (!closing)
+            {
+                MessageBoxW(hwnd_, update->message.c_str(), L"File Operation", MB_OK | MB_ICONWARNING);
+            }
+            return 0;
+        }
+
+        services::FileConflictPolicy conflictPolicy = services::FileConflictPolicy::PromptShell;
+        if (!PromptForFileConflictPolicy(hwnd_, pending.type, update->conflictPlan.conflictCount, &conflictPolicy)
+            || closePending_)
+        {
+            finishPlanning();
+            return 0;
+        }
+
+        std::vector<std::wstring> targetLeafNames;
         if (conflictPolicy == services::FileConflictPolicy::AutoRenameNumericSuffix)
         {
-            targetLeafNames = services::PlanDestinationConflicts(
-                sourcePaths,
-                destinationFolder,
-                conflictPolicy).targetLeafNames;
-        }
-
-        const std::wstring quickSendDestination = destinationFolder;
-        const std::optional<int> quickSendShortcut = quickSendModel_.ShortcutForDestination(quickSendDestination);
-        if (StartFileOperation(type,
-                               std::vector<std::wstring>(sourcePaths),
-                               std::move(destinationFolder),
-                               conflictPolicy,
-                               std::move(targetLeafNames)))
-        {
-            if (quickSend)
+            if (update->conflictPlan.targetLeafNames.size() != pending.sourcePaths.size())
             {
-                pendingBrowserQuickSend_ = PendingBrowserQuickSend{
-                    type,
-                    sourcePaths,
-                    quickSendDestination,
-                    quickSendShortcut
-                        ? std::optional<wchar_t>(QuickSendModel::ShortcutCharacter(*quickSendShortcut))
-                        : std::nullopt};
+                finishPlanning();
+                MessageBoxW(hwnd_,
+                            L"The destination filename plan was incomplete.",
+                            L"File Operation",
+                            MB_OK | MB_ICONERROR);
+                return 0;
             }
-
-            RecordQuickSendDestinationUsage(quickSendDestination);
+            targetLeafNames = std::move(update->conflictPlan.targetLeafNames);
         }
+
+        const std::wstring quickSendDestination = pending.destinationFolder;
+        const std::optional<int> quickSendShortcut = quickSendModel_.ShortcutForDestination(quickSendDestination);
+        std::vector<std::wstring> quickSendSourcePaths;
+        if (pending.quickSend)
+        {
+            quickSendSourcePaths = pending.sourcePaths;
+        }
+
+        finishPlanning();
+        if (closePending_)
+        {
+            return 0;
+        }
+
+        if (!StartFileOperation(pending.type,
+                                std::move(pending.sourcePaths),
+                                std::move(pending.destinationFolder),
+                                conflictPolicy,
+                                std::move(targetLeafNames)))
+        {
+            MessageBoxW(hwnd_, L"The file operation could not be started.", L"File Operation", MB_OK | MB_ICONERROR);
+            return 0;
+        }
+
+        if (pending.quickSend)
+        {
+            pendingBrowserQuickSend_ = PendingBrowserQuickSend{
+                pending.type,
+                std::move(quickSendSourcePaths),
+                quickSendDestination,
+                quickSendShortcut
+                    ? std::optional<wchar_t>(QuickSendModel::ShortcutCharacter(*quickSendShortcut))
+                    : std::nullopt};
+        }
+
+        RecordQuickSendDestinationUsage(quickSendDestination);
+        return 0;
     }
 
     bool MainWindow::ShowShellContextMenuForSelection(POINT screenPoint)
@@ -658,7 +756,16 @@ namespace hyperbrowse::ui
             && viewer::IsSupportedCompareTileCount(browserPaneController_->SelectedCount());
         const bool hasSelectedJpeg = HasSelectedJpegItems();
         const bool allowMutatingFileCommands = hasSelection && !fileOperationActive_;
-        const int commonSelectionRating = hasSelection ? CommonSelectionRating() : -1;
+        const bool hasXmpSelection = SelectedPathsSupportXmpSidecars();
+        const bool allowXmpSelectionEdit = hasXmpSelection && !fileOperationActive_;
+        const bool allowXmpMetadataEdit = hasSingleSelection && hasXmpSelection && !fileOperationActive_;
+        const int commonSelectionRating = hasSelection ? CommonSelectionRating() : -2;
+        const std::optional<std::wstring> commonSelectionColorLabel = hasXmpSelection
+            ? CommonSelectionColorLabel()
+            : std::nullopt;
+        const std::optional<bool> commonSelectionPicked = hasSelection
+            ? CommonSelectionPicked()
+            : std::nullopt;
         const bool allowRenameSelected = hasSingleSelection && !fileOperationActive_;
         const bool allowBatchRenameSelected = hasBatchRenameSelection && !fileOperationActive_;
         const bool hasSecondaryMonitor = FindAlternateMonitorForWindow(hwnd_) != nullptr;
@@ -668,9 +775,10 @@ namespace hyperbrowse::ui
         HMENU metadataMenu = CreatePopupMenu();
         HMENU batchConvertSelectionMenu = CreatePopupMenu();
         HMENU ratingMenu = CreatePopupMenu();
+        HMENU colorLabelMenu = CreatePopupMenu();
         HMENU sortMenu = CreatePopupMenu();
         HMENU thumbnailSizeMenu = CreatePopupMenu();
-        if (!menu || !metadataMenu || !batchConvertSelectionMenu || !ratingMenu || !sortMenu || !thumbnailSizeMenu)
+        if (!menu || !metadataMenu || !batchConvertSelectionMenu || !ratingMenu || !colorLabelMenu || !sortMenu || !thumbnailSizeMenu)
         {
             if (thumbnailSizeMenu)
             {
@@ -683,6 +791,10 @@ namespace hyperbrowse::ui
             if (ratingMenu)
             {
                 DestroyMenu(ratingMenu);
+            }
+            if (colorLabelMenu)
+            {
+                DestroyMenu(colorLabelMenu);
             }
             if (batchConvertSelectionMenu)
             {
@@ -705,6 +817,14 @@ namespace hyperbrowse::ui
         AppendMenuW(ratingMenu, MF_STRING, ID_FILE_SET_RATING_3, L"&3 Stars");
         AppendMenuW(ratingMenu, MF_STRING, ID_FILE_SET_RATING_4, L"&4 Stars");
         AppendMenuW(ratingMenu, MF_STRING, ID_FILE_SET_RATING_5, L"&5 Stars");
+        AppendMenuW(ratingMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(ratingMenu, MF_STRING, ID_FILE_SET_RATING_REJECT, L"&Reject");
+        AppendMenuW(colorLabelMenu, MF_STRING, ID_FILE_SET_COLOR_LABEL_CLEAR, L"&Clear Color Label");
+        AppendMenuW(colorLabelMenu, MF_STRING, ID_FILE_SET_COLOR_LABEL_RED, L"&Red");
+        AppendMenuW(colorLabelMenu, MF_STRING, ID_FILE_SET_COLOR_LABEL_YELLOW, L"&Yellow");
+        AppendMenuW(colorLabelMenu, MF_STRING, ID_FILE_SET_COLOR_LABEL_GREEN, L"&Green");
+        AppendMenuW(colorLabelMenu, MF_STRING, ID_FILE_SET_COLOR_LABEL_BLUE, L"&Blue");
+        AppendMenuW(colorLabelMenu, MF_STRING, ID_FILE_SET_COLOR_LABEL_PURPLE, L"&Purple");
         AppendMenuW(batchConvertSelectionMenu, MF_STRING, ID_FILE_BATCH_CONVERT_SELECTION_JPEG, L"Selection to &JPEG");
         AppendMenuW(batchConvertSelectionMenu, MF_STRING, ID_FILE_BATCH_CONVERT_SELECTION_PNG, L"Selection to &PNG");
         AppendMenuW(batchConvertSelectionMenu, MF_STRING, ID_FILE_BATCH_CONVERT_SELECTION_TIFF, L"Selection to &TIFF");
@@ -750,7 +870,11 @@ namespace hyperbrowse::ui
             AppendMenuW(menu, MF_STRING, ID_FILE_IMAGE_INFORMATION, L"Image &Information");
             AppendMenuW(menu, MF_STRING, ID_FILE_PROPERTIES, L"P&roperties");
             AppendMenuW(metadataMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(ratingMenu), L"Set &Rating");
+            AppendMenuW(metadataMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(colorLabelMenu), L"Set Color &Label");
+            AppendMenuW(metadataMenu, MF_STRING, ID_FILE_TOGGLE_PICK, L"&Toggle Pick");
             AppendMenuW(metadataMenu, MF_STRING, ID_FILE_EDIT_TAGS, L"Edit &Tags...");
+            AppendMenuW(metadataMenu, MF_STRING, ID_FILE_EDIT_XMP_METADATA, L"Edit XMP &Fields...");
+            AppendMenuW(metadataMenu, MF_STRING, ID_FILE_BACKFILL_XMP, L"Backfill XMP Ratings and &Tags");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(metadataMenu), L"&Metadata");
             AppendMenuW(menu, MF_STRING, ID_FILE_RENAME_SELECTED, L"Re&name...");
@@ -871,6 +995,44 @@ namespace hyperbrowse::ui
                               ? MF_CHECKED
                               : MF_UNCHECKED));
         }
+        EnableMenuItem(ratingMenu, ID_FILE_SET_RATING_REJECT,
+                       MF_BYCOMMAND | (allowMutatingFileCommands ? MF_ENABLED : MF_GRAYED));
+        CheckMenuItem(ratingMenu,
+                      ID_FILE_SET_RATING_REJECT,
+                      MF_BYCOMMAND | (commonSelectionRating == -1 ? MF_CHECKED : MF_UNCHECKED));
+
+        static constexpr std::array<std::wstring_view, 6> colorLabels{
+            L"", L"Red", L"Yellow", L"Green", L"Blue", L"Purple"};
+        for (UINT colorLabelCommandId = ID_FILE_SET_COLOR_LABEL_CLEAR;
+             colorLabelCommandId <= ID_FILE_SET_COLOR_LABEL_PURPLE;
+             ++colorLabelCommandId)
+        {
+            EnableMenuItem(colorLabelMenu,
+                           colorLabelCommandId,
+                           MF_BYCOMMAND | (allowXmpSelectionEdit ? MF_ENABLED : MF_GRAYED));
+            const std::size_t labelIndex = static_cast<std::size_t>(
+                colorLabelCommandId - ID_FILE_SET_COLOR_LABEL_CLEAR);
+            const bool isChecked = commonSelectionColorLabel
+                && util::EqualsIgnoreCaseOrdinal(*commonSelectionColorLabel, colorLabels[labelIndex]);
+            CheckMenuItem(colorLabelMenu,
+                          colorLabelCommandId,
+                          MF_BYCOMMAND | (isChecked ? MF_CHECKED : MF_UNCHECKED));
+        }
+        EnableMenuItem(metadataMenu,
+                       ID_FILE_TOGGLE_PICK,
+                       MF_BYCOMMAND | (allowMutatingFileCommands ? MF_ENABLED : MF_GRAYED));
+        CheckMenuItem(metadataMenu,
+                      ID_FILE_TOGGLE_PICK,
+                      MF_BYCOMMAND | (commonSelectionPicked.value_or(false) ? MF_CHECKED : MF_UNCHECKED));
+        EnableMenuItem(metadataMenu,
+                       ID_FILE_EDIT_TAGS,
+                       MF_BYCOMMAND | (allowMutatingFileCommands ? MF_ENABLED : MF_GRAYED));
+        EnableMenuItem(metadataMenu,
+                       ID_FILE_EDIT_XMP_METADATA,
+                       MF_BYCOMMAND | (allowXmpMetadataEdit ? MF_ENABLED : MF_GRAYED));
+        EnableMenuItem(metadataMenu,
+                       ID_FILE_BACKFILL_XMP,
+                       MF_BYCOMMAND | (allowXmpSelectionEdit ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(batchConvertSelectionMenu, ID_FILE_BATCH_CONVERT_SELECTION_JPEG,
                        MF_BYCOMMAND | (hasSelection && !batchConvertActive_ ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(batchConvertSelectionMenu, ID_FILE_BATCH_CONVERT_SELECTION_PNG,
@@ -916,6 +1078,10 @@ namespace hyperbrowse::ui
             nullptr);
         PostMessageW(hwnd_, WM_NULL, 0, 0);
         DestroyMenu(menu);
+        if (!hasSelection)
+        {
+            DestroyMenu(colorLabelMenu);
+        }
     }
 
     void MainWindow::ShowFolderTreeContextMenu(POINT screenPoint, HTREEITEM item)

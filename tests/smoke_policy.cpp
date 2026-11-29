@@ -2429,14 +2429,16 @@ namespace hyperbrowse::tests
 
             const std::vector<int> emptyRatings;
             const std::vector<int> commonRatings = {4, 4, 4};
-            const std::vector<int> clampedRatings = {-2, 0, 0};
+            const std::vector<int> clampedRejectedRatings = {-2, -1, -3};
             const std::vector<int> saturatedRatings = {7, 5, 9};
             const std::vector<int> mixedRatings = {2, 3};
-            Expect(SelectionRatingPolicy::CommonRating(emptyRatings) == -1
+            const std::vector<int> mixedRejectedRatings = {-1, 0};
+            Expect(SelectionRatingPolicy::CommonRating(emptyRatings) == -2
                        && SelectionRatingPolicy::CommonRating(commonRatings) == 4
-                       && SelectionRatingPolicy::CommonRating(clampedRatings) == 0
+                       && SelectionRatingPolicy::CommonRating(clampedRejectedRatings) == -1
                        && SelectionRatingPolicy::CommonRating(saturatedRatings) == 5
-                       && SelectionRatingPolicy::CommonRating(mixedRatings) == -1,
+                       && SelectionRatingPolicy::CommonRating(mixedRatings) == -2
+                       && SelectionRatingPolicy::CommonRating(mixedRejectedRatings) == -2,
                    "Selection rating policy changed common and mixed-rating behavior");
         }
 

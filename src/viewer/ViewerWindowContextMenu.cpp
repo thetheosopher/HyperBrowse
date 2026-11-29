@@ -187,6 +187,11 @@ namespace hyperbrowse::viewer
                                 kContextMenuSetCompareRatingBase + static_cast<UINT>(value),
                                 label.c_str());
                 }
+                AppendMenuW(ratingMenu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(ratingMenu,
+                            MF_STRING | (rating == -1 ? MF_CHECKED : MF_UNCHECKED),
+                            kContextMenuSetCompareRatingReject,
+                            L"&Reject");
                 AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(ratingMenu), L"Set Image &Rating");
             }
             AppendMenuW(menu, MF_STRING, kContextMenuEditCompareTags, L"Edit Image &Tags...");
@@ -514,6 +519,7 @@ namespace hyperbrowse::viewer
         case kContextMenuSetWallpaper:
         case kContextMenuRefreshCompareTileMetadata:
         case kContextMenuEditCompareTags:
+        case kContextMenuSetCompareRatingReject:
             if (owner_ && IsWindow(owner_))
             {
                 // Defer to the main window so metadata dialogs and the wallpaper

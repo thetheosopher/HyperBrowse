@@ -162,6 +162,7 @@ int main(int argc, char* argv[])
         else if (fileOperationsOnly)
         {
             RunFileRenameOperationScenario(hwnd, &state);
+            RunFileOperationProgressScenario(hwnd, &state);
             RunFileOperationShutdownScenario();
             RunFileConflictPlanningScenario(hwnd, &state);
         }
@@ -248,6 +249,7 @@ int main(int argc, char* argv[])
             RunImageCommandServiceScenario(hwnd, &state);
             RunBatchConvertCancellationScenario(hwnd, &state);
             RunFileRenameOperationScenario(hwnd, &state);
+            RunFileOperationProgressScenario(hwnd, &state);
             RunFileOperationShutdownScenario();
             RunFileConflictPlanningScenario(hwnd, &state);
             RunThumbnailSchedulerWorkerAllocationScenario();

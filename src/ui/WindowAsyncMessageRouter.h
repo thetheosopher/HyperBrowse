@@ -36,8 +36,10 @@ namespace hyperbrowse::ui
             LParamHandler onBatchConvert;
             LParamHandler onImageCommand;
             LParamHandler onFileOperation;
+            LParamHandler onFileOperationConflictPlan;
             LParamHandler onFileOperationProgress;
             NoArgumentHandler onUserMetadataSaveError;
+            LParamHandler onXmpSidecarUpdate;
             NoArgumentHandler onSavedSearchChanged;
             LParamHandler onDetailsPanelThumbnail;
             LParamHandler onQuickAccessDirectoryMetadata;

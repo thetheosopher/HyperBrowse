@@ -508,12 +508,15 @@ namespace hyperbrowse::ui
             }
             return 0;
         }
-        if (commandId >= viewer::ViewerWindow::kContextMenuSetCompareRatingBase
-            && commandId < viewer::ViewerWindow::kContextMenuSetCompareRatingBase + 6)
+        if (commandId == viewer::ViewerWindow::kContextMenuSetCompareRatingReject
+            || (commandId >= viewer::ViewerWindow::kContextMenuSetCompareRatingBase
+                && commandId < viewer::ViewerWindow::kContextMenuSetCompareRatingBase + 6))
         {
             if (userMetadataStore_)
             {
-                const int rating = static_cast<int>(commandId - viewer::ViewerWindow::kContextMenuSetCompareRatingBase);
+                const int rating = commandId == viewer::ViewerWindow::kContextMenuSetCompareRatingReject
+                    ? -1
+                    : static_cast<int>(commandId - viewer::ViewerWindow::kContextMenuSetCompareRatingBase);
                 userMetadataStore_->SetRating({currentPath}, rating);
                 const services::UserMetadataEntry entry = userMetadataStore_->EntryForPath(currentPath);
                 viewer->UpdateCompareTileMetadata(currentPath, {entry.rating, entry.tags});

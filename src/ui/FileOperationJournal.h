@@ -8,19 +8,11 @@
 #include <string_view>
 #include <vector>
 
+#include "services/FileOperationService.h"
+
 namespace hyperbrowse::ui
 {
-    struct FileOperationPathState
-    {
-        std::uint64_t volumeSerial{};
-        std::uint64_t fileIndex{};
-        std::uint64_t size{};
-        std::uint64_t lastWriteTime{};
-        std::uint32_t attributes{};
-        bool valid{};
-
-        bool operator==(const FileOperationPathState&) const = default;
-    };
+    using FileOperationPathState = services::FileOperationPathState;
 
     bool TryCaptureFileOperationPathState(std::wstring_view path,
                                           FileOperationPathState* state) noexcept;

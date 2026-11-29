@@ -10,58 +10,13 @@ namespace hyperbrowse::ui
     bool TryCaptureFileOperationPathState(std::wstring_view path,
                                           FileOperationPathState* state) noexcept
     {
-        if (!state || path.empty())
-        {
-            return false;
-        }
-
-        *state = {};
-        const std::wstring pathCopy(path);
-        const HANDLE file = CreateFileW(
-            pathCopy.c_str(),
-            FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
-            nullptr);
-        if (file == INVALID_HANDLE_VALUE)
-        {
-            return false;
-        }
-
-        BY_HANDLE_FILE_INFORMATION information{};
-        const bool captured = GetFileInformationByHandle(file, &information) != FALSE;
-        CloseHandle(file);
-        if (!captured)
-        {
-            return false;
-        }
-
-        state->volumeSerial = information.dwVolumeSerialNumber;
-        state->fileIndex = (static_cast<std::uint64_t>(information.nFileIndexHigh) << 32)
-            | information.nFileIndexLow;
-        state->size = (static_cast<std::uint64_t>(information.nFileSizeHigh) << 32)
-            | information.nFileSizeLow;
-        state->lastWriteTime = (static_cast<std::uint64_t>(information.ftLastWriteTime.dwHighDateTime) << 32)
-            | information.ftLastWriteTime.dwLowDateTime;
-        state->attributes = information.dwFileAttributes;
-        state->valid = true;
-        return true;
+        return services::TryCaptureFileOperationPathState(path, state);
     }
 
     std::vector<FileOperationPathState> CaptureFileOperationPathStates(
         const std::vector<std::wstring>& paths)
     {
-        std::vector<FileOperationPathState> states;
-        states.reserve(paths.size());
-        for (const std::wstring& path : paths)
-        {
-            FileOperationPathState state;
-            TryCaptureFileOperationPathState(path, &state);
-            states.push_back(state);
-        }
-        return states;
+        return services::CaptureFileOperationPathStates(paths);
     }
 
     bool FileOperationPathStatesMatch(const std::vector<std::wstring>& paths,
@@ -81,7 +36,7 @@ namespace hyperbrowse::ui
         {
             FileOperationPathState current;
             if (!expectedStates[index].valid
-                || !TryCaptureFileOperationPathState(paths[index], &current)
+                || !services::TryCaptureFileOperationPathState(paths[index], &current)
                 || current != expectedStates[index])
             {
                 if (changedPath)

@@ -110,6 +110,7 @@ namespace hyperbrowse::viewer
         static constexpr UINT kContextMenuTogglePaneBase = 14;
         static constexpr UINT kContextMenuSetCompareRatingBase = 20;
         static constexpr UINT kContextMenuEditCompareTags = 26;
+        static constexpr UINT kContextMenuSetCompareRatingReject = 27;
         static constexpr UINT kCompareTileReadyMessage = WM_APP + 78;
         static constexpr WPARAM kDeleteRequestPermanent = 0x1;
 

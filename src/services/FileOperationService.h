@@ -39,6 +39,23 @@ namespace hyperbrowse::services
         std::vector<std::wstring> targetLeafNames;
     };
 
+    struct FileOperationPathState
+    {
+        std::uint64_t volumeSerial{};
+        std::uint64_t fileIndex{};
+        std::uint64_t size{};
+        std::uint64_t lastWriteTime{};
+        std::uint32_t attributes{};
+        bool valid{};
+
+        bool operator==(const FileOperationPathState&) const = default;
+    };
+
+    bool TryCaptureFileOperationPathState(std::wstring_view path,
+                                          FileOperationPathState* state) noexcept;
+    std::vector<FileOperationPathState> CaptureFileOperationPathStates(
+        const std::vector<std::wstring>& paths);
+
     struct FileOperationUpdate
     {
         std::uint64_t requestId{};
@@ -47,7 +64,9 @@ namespace hyperbrowse::services
         std::size_t requestedCount{};
         std::size_t failedCount{};
         std::vector<std::wstring> succeededSourcePaths;
+        std::vector<FileOperationPathState> succeededSourcePathStates;
         std::vector<std::wstring> createdPaths;
+        std::vector<FileOperationPathState> createdPathStates;
         std::wstring destinationFolder;
         bool finished{};
         bool aborted{};
@@ -62,9 +81,18 @@ namespace hyperbrowse::services
         UINT total{};
     };
 
+    struct FileOperationConflictPlanUpdate
+    {
+        std::uint64_t requestId{};
+        FileConflictPlan conflictPlan;
+        bool cancelled{};
+        std::wstring message;
+    };
+
     FileConflictPlan PlanDestinationConflicts(const std::vector<std::wstring>& sourcePaths,
                                               std::wstring_view destinationFolder,
-                                              FileConflictPolicy conflictPolicy);
+                                              FileConflictPolicy conflictPolicy,
+                                              const std::function<bool()>& shouldCancel = {});
 
     std::wstring FileOperationTypeToLabel(FileOperationType type);
     std::wstring FileOperationTypeToActivityLabel(FileOperationType type);
@@ -74,6 +102,7 @@ namespace hyperbrowse::services
     public:
         static constexpr UINT kMessageId = WM_APP + 48;
         static constexpr UINT kProgressMessageId = WM_APP + 51;
+        static constexpr UINT kConflictPlanMessageId = WM_APP + 54;
         using PerformOperationsCallback = std::function<HRESULT()>;
 
         explicit FileOperationService(PerformOperationsCallback performOperationsCallback = {});
@@ -92,6 +121,9 @@ namespace hyperbrowse::services
                             FileConflictPolicy conflictPolicy = FileConflictPolicy::PromptShell,
                             std::vector<std::wstring> targetLeafNames = {},
                             bool showShellProgress = true);
+        std::uint64_t StartConflictPlanning(HWND targetWindow,
+                                            std::vector<std::wstring> sourcePaths,
+                                            std::wstring destinationFolder);
         std::size_t ActiveTaskCount() const noexcept
         {
             return executor_.ActiveTaskCount();

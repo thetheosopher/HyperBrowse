@@ -24,6 +24,7 @@ namespace hyperbrowse::tests::smoke
     void RunImageCommandServiceScenario(HWND hwnd, TestWindowState* state);
     void RunBatchConvertCancellationScenario(HWND hwnd, TestWindowState* state);
     void RunFileRenameOperationScenario(HWND hwnd, TestWindowState* state);
+    void RunFileOperationProgressScenario(HWND hwnd, TestWindowState* state);
     void RunFileOperationShutdownScenario();
     void RunFileConflictPlanningScenario(HWND hwnd, TestWindowState* state);
     void RunThumbnailSchedulerScenario(HWND hwnd, TestWindowState* state);

@@ -125,6 +125,11 @@ namespace hyperbrowse::ui
             const fs::path watchedPath(path);
             if (fs::is_regular_file(watchedPath, error) && !error)
             {
+                if (_wcsicmp(watchedPath.extension().c_str(), L".xmp") == 0)
+                {
+                    invalidatedPaths.push_back(path);
+                    return;
+                }
                 if (browser::IsSupportedImageExtension(watchedPath.extension().wstring()))
                 {
                     changed = browserModel.UpsertItem(browser::BuildBrowserItemFromPath(watchedPath)) || changed;

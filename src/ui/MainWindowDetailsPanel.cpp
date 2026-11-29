@@ -238,7 +238,11 @@ namespace
 
     std::wstring FormatRatingForDisplay(int rating)
     {
-        if (rating <= 0)
+        if (rating == -1)
+        {
+            return L"Rejected";
+        }
+        if (rating == 0)
         {
             return L"Unrated";
         }
@@ -735,20 +739,31 @@ namespace hyperbrowse::ui
             if (userMetadataStore_)
             {
                 const services::UserMetadataEntry metadataEntry = userMetadataStore_->EntryForPath(item.filePath);
-                if (metadataEntry.rating > 0 || !metadataEntry.tags.empty())
+                if (metadataEntry.rating != 0
+                    || !metadataEntry.tags.empty()
+                    || metadataEntry.picked
+                    || !metadataEntry.colorLabel.empty())
                 {
                     if (!body.empty())
                     {
                         body.append(L"\r\n\r\n");
                     }
                     body.append(L"User Metadata\r\n");
-                    if (metadataEntry.rating > 0)
+                    if (metadataEntry.rating != 0)
                     {
                         AppendLabeledLine(&body, L"Rating: ", FormatRatingForDisplay(metadataEntry.rating));
+                    }
+                    if (!metadataEntry.colorLabel.empty())
+                    {
+                        AppendLabeledLine(&body, L"Color Label: ", metadataEntry.colorLabel);
                     }
                     if (!metadataEntry.tags.empty())
                     {
                         AppendLabeledLine(&body, L"Tags: ", metadataEntry.tags);
+                    }
+                    if (metadataEntry.picked)
+                    {
+                        AppendLabeledLine(&body, L"Pick: ", L"Picked");
                     }
                 }
             }
@@ -840,11 +855,17 @@ namespace hyperbrowse::ui
             bool firstTags = true;
             std::wstring selectionTags;
             bool mixedTags = false;
+            bool firstColorLabel = true;
+            std::wstring selectionColorLabel;
+            bool mixedColorLabel = false;
+            bool firstPicked = true;
+            bool selectionPicked = false;
+            bool mixedPicked = false;
 
             for (const browser::BrowserItem& item : selectedItems)
             {
                 const services::UserMetadataEntry metadataEntry = userMetadataStore_->EntryForPath(item.filePath);
-                const int candidateRating = std::clamp(metadataEntry.rating, 0, 5);
+                const int candidateRating = metadataEntry.rating;
                 if (firstRating)
                 {
                     selectionRating = candidateRating;
@@ -864,11 +885,33 @@ namespace hyperbrowse::ui
                 {
                     mixedTags = true;
                 }
+
+                if (firstColorLabel)
+                {
+                    selectionColorLabel = metadataEntry.colorLabel;
+                    firstColorLabel = false;
+                }
+                else if (!util::EqualsIgnoreCaseOrdinal(selectionColorLabel, metadataEntry.colorLabel))
+                {
+                    mixedColorLabel = true;
+                }
+
+                if (firstPicked)
+                {
+                    selectionPicked = metadataEntry.picked;
+                    firstPicked = false;
+                }
+                else if (metadataEntry.picked != selectionPicked)
+                {
+                    mixedPicked = true;
+                }
             }
 
-            const bool showRating = mixedRating || selectionRating > 0;
+            const bool showRating = mixedRating || selectionRating != 0;
             const bool showTags = mixedTags || !selectionTags.empty();
-            if (showRating || showTags)
+            const bool showColorLabel = mixedColorLabel || !selectionColorLabel.empty();
+            const bool showPicked = mixedPicked || selectionPicked;
+            if (showRating || showTags || showColorLabel || showPicked)
             {
                 body.append(L"\r\nSelection Metadata\r\n");
                 wroteSelectionMetadataHeader = true;
@@ -880,6 +923,20 @@ namespace hyperbrowse::ui
             if (showTags)
             {
                 AppendLabeledLine(&body, L"Tags: ", mixedTags ? std::wstring(L"Mixed") : selectionTags);
+            }
+            if (showColorLabel)
+            {
+                AppendLabeledLine(
+                    &body,
+                    L"Color Label: ",
+                    mixedColorLabel ? std::wstring(L"Mixed") : selectionColorLabel);
+            }
+            if (showPicked)
+            {
+                AppendLabeledLine(
+                    &body,
+                    L"Pick: ",
+                    std::wstring(mixedPicked ? L"Mixed" : (selectionPicked ? L"Picked" : L"Not picked")));
             }
         }
 

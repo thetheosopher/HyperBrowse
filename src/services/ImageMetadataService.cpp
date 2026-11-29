@@ -12,6 +12,7 @@
 #include <cwctype>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <string_view>
 #include <thread>
 
@@ -20,6 +21,7 @@
 #endif
 
 #include "decode/ImageDecoder.h"
+#include "services/XmpSidecar.h"
 #include "util/HashUtils.h"
 #include "util/ResourceSizing.h"
 #include "util/StringConvert.h"
@@ -1768,6 +1770,71 @@ namespace hyperbrowse::services
         PopulateRawFallback(item, metadata.get());
 #endif
 
+        if (IsXmpSidecarSupportedImagePath(item.filePath))
+        {
+            metadata->xmpSidecarChecked = true;
+            XmpSidecarReadResult sidecar = ReadXmpSidecarForImagePath(item.filePath);
+            if (sidecar.status == XmpSidecarReadStatus::Loaded)
+            {
+                metadata->xmpSidecarPresent = true;
+                metadata->xmpSidecar = std::move(sidecar.metadata);
+                if (metadata->xmpSidecar.title)
+                {
+                    metadata->title = *metadata->xmpSidecar.title;
+                }
+                if (metadata->xmpSidecar.creator)
+                {
+                    metadata->author = *metadata->xmpSidecar.creator;
+                }
+                if (metadata->xmpSidecar.keywords)
+                {
+                    metadata->keywords.clear();
+                    for (const std::wstring& keyword : *metadata->xmpSidecar.keywords)
+                    {
+                        if (!metadata->keywords.empty())
+                        {
+                            metadata->keywords.append(L"; ");
+                        }
+                        metadata->keywords.append(keyword);
+                    }
+                }
+                if (metadata->xmpSidecar.description)
+                {
+                    metadata->comment = *metadata->xmpSidecar.description;
+                }
+                if (metadata->xmpSidecar.copyright)
+                {
+                    metadata->copyright = *metadata->xmpSidecar.copyright;
+                }
+
+                if (metadata->xmpSidecar.rating)
+                {
+                    metadata->properties.push_back(
+                        {L"XMP.xmp:Rating", L"XMP Rating", std::to_wstring(*metadata->xmpSidecar.rating)});
+                }
+                if (metadata->xmpSidecar.label)
+                {
+                    metadata->properties.push_back(
+                        {L"XMP.xmp:Label", L"XMP Color Label", *metadata->xmpSidecar.label});
+                }
+            }
+            else if (sidecar.status == XmpSidecarReadStatus::Failed)
+            {
+                metadata->xmpSidecarPresent = true;
+                metadata->xmpSidecarError = std::move(sidecar.errorMessage);
+            }
+
+            if (!sidecar.errorMessage.empty() && metadata->xmpSidecarError.empty())
+            {
+                metadata->xmpSidecarError = std::move(sidecar.errorMessage);
+            }
+            if (!metadata->xmpSidecarError.empty())
+            {
+                metadata->properties.push_back(
+                    {L"XMP.SidecarError", L"XMP Sidecar Error", metadata->xmpSidecarError});
+            }
+        }
+
         metadata->hasExif = metadata->hasExif
             || (metadata->imageWidth > 0 && metadata->imageHeight > 0)
             || !metadata->cameraMake.empty()
@@ -1778,7 +1845,13 @@ namespace hyperbrowse::services
             || !metadata->isoSpeed.empty()
             || !metadata->focalLength.empty();
         metadata->hasIptc = !metadata->author.empty() || !metadata->keywords.empty() || !metadata->comment.empty();
-        metadata->hasXmp = !metadata->title.empty() || !metadata->author.empty() || !metadata->keywords.empty() || !metadata->comment.empty();
+        metadata->hasXmp = metadata->hasXmp
+            || !metadata->title.empty()
+            || !metadata->author.empty()
+            || !metadata->keywords.empty()
+            || !metadata->comment.empty()
+            || !metadata->copyright.empty()
+            || metadata->xmpSidecarPresent;
 
         std::sort(metadata->properties.begin(),
                   metadata->properties.end(),
@@ -1864,6 +1937,7 @@ namespace hyperbrowse::services
         descriptiveSection.append(JoinLine(L"Author: ", metadata.author));
         descriptiveSection.append(JoinLine(L"Keywords: ", metadata.keywords));
         descriptiveSection.append(JoinLine(L"Comment: ", metadata.comment));
+        descriptiveSection.append(JoinLine(L"Copyright: ", metadata.copyright));
         if (!descriptiveSection.empty())
         {
             if (!report.empty())
@@ -1924,6 +1998,7 @@ namespace hyperbrowse::services
         descriptiveSection.append(JoinLine(L"Author: ", metadata.author));
         descriptiveSection.append(JoinLine(L"Keywords: ", metadata.keywords));
         descriptiveSection.append(JoinLine(L"Comment: ", metadata.comment));
+        descriptiveSection.append(JoinLine(L"Copyright: ", metadata.copyright));
         if (!descriptiveSection.empty())
         {
             if (!expanded.empty())
@@ -2114,10 +2189,31 @@ namespace hyperbrowse::services
         const std::unordered_set<std::wstring> normalizedPaths = [&]()
         {
             std::unordered_set<std::wstring> paths;
-            paths.reserve(filePaths.size());
+            paths.reserve(filePaths.size() * 3);
             for (const std::wstring& filePath : filePaths)
             {
-                paths.insert(util::NormalizePathForComparison(filePath));
+                const std::wstring normalizedPath = util::NormalizePathForComparison(filePath);
+                if (!normalizedPath.empty())
+                {
+                    paths.insert(normalizedPath);
+                }
+
+                const std::filesystem::path path(filePath);
+                if (!util::EqualsIgnoreCaseOrdinal(path.extension().wstring(), L".xmp"))
+                {
+                    continue;
+                }
+
+                const std::wstring stem = path.stem().wstring();
+                for (const wchar_t* extension : {L".nef", L".nrw"})
+                {
+                    const std::wstring rawPath = (path.parent_path() / (stem + extension)).wstring();
+                    const std::wstring normalizedRawPath = util::NormalizePathForComparison(rawPath);
+                    if (!normalizedRawPath.empty())
+                    {
+                        paths.insert(normalizedRawPath);
+                    }
+                }
             }
             return paths;
         }();

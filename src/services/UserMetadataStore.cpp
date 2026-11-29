@@ -1,11 +1,13 @@
 #include "services/UserMetadataStore.h"
 
+#include <shellapi.h>
 #include <shlobj.h>
 
 #include <algorithm>
 #include <cwctype>
 #include <filesystem>
 #include <limits>
+#include <new>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -22,7 +24,7 @@ namespace
     constexpr std::wstring_view kMetadataFolder = L"HyperBrowse";
     constexpr std::wstring_view kMetadataFileName = L"user-metadata.tsv";
     constexpr std::wstring_view kMetadataLockFileName = L"user-metadata.lock";
-    constexpr std::wstring_view kMetadataHeader = L"# HyperBrowse user metadata v2; encoding=utf-8";
+    constexpr std::wstring_view kMetadataHeader = L"# HyperBrowse user metadata v3; encoding=utf-8";
     constexpr std::uint64_t kMaximumMetadataFileBytes = 64ULL * 1024ULL * 1024ULL;
     constexpr DWORD kLockRetryCount = 200;
     constexpr DWORD kLockRetryDelayMs = 25;
@@ -449,16 +451,24 @@ namespace
             if (!line.empty() && line != kMetadataHeader && !line.starts_with(L"# HyperBrowse user metadata"))
             {
                 const std::vector<std::wstring> fields = SplitTabFields(line);
-                if (fields.size() == 3)
+                if (fields.size() == 3 || fields.size() == 4)
                 {
                     wchar_t* ratingEnd = nullptr;
                     const long parsedRating = wcstol(fields[1].c_str(), &ratingEnd, 10);
-                    if (ratingEnd != fields[1].c_str() && *ratingEnd == L'\0')
+                    const bool validPicked = fields.size() == 3
+                        || fields[3] == L"0"
+                        || fields[3] == L"1";
+                    if (ratingEnd != fields[1].c_str()
+                        && *ratingEnd == L'\0'
+                        && parsedRating >= -1
+                        && parsedRating <= 5
+                        && validPicked)
                     {
                         UserMetadataEntry entry;
-                        entry.rating = std::clamp(static_cast<int>(parsedRating), 0, 5);
+                        entry.rating = static_cast<int>(parsedRating);
                         entry.tags = fields[2];
-                        if (entry.rating > 0 || !entry.tags.empty())
+                        entry.picked = fields.size() == 4 && fields[3] == L"1";
+                        if (entry.rating != 0 || !entry.tags.empty() || entry.picked)
                         {
                             (*entries)[hyperbrowse::util::NormalizePathForComparison(fields[0])] = std::move(entry);
                         }
@@ -500,8 +510,9 @@ namespace
             encoded.remove_prefix(3);
         }
 
-        constexpr std::string_view utf8Header = "# HyperBrowse user metadata v2; encoding=utf-8";
-        const bool versionedUtf8 = encoded.starts_with(utf8Header);
+        constexpr std::string_view utf8HeaderV2 = "# HyperBrowse user metadata v2; encoding=utf-8";
+        constexpr std::string_view utf8HeaderV3 = "# HyperBrowse user metadata v3; encoding=utf-8";
+        const bool versionedUtf8 = encoded.starts_with(utf8HeaderV2) || encoded.starts_with(utf8HeaderV3);
         std::wstring decoded;
         std::wstring utf8Error;
         if (!DecodeText(encoded, CP_UTF8, MB_ERR_INVALID_CHARS, &decoded, &utf8Error))
@@ -526,7 +537,7 @@ namespace
         sortedEntries.reserve(entries.size());
         for (const auto& [path, entry] : entries)
         {
-            if (entry.rating > 0 || !entry.tags.empty())
+            if (entry.rating != 0 || !entry.tags.empty() || entry.picked)
             {
                 sortedEntries.emplace_back(path, entry);
             }
@@ -545,6 +556,8 @@ namespace
             content.append(std::to_wstring(entry.rating));
             content.push_back(L'\t');
             content.append(EscapeField(entry.tags));
+            content.push_back(L'\t');
+            content.append(entry.picked ? L"1" : L"0");
             content.push_back(L'\n');
         }
         return WideToUtf8(content, bytes, errorMessage);
@@ -762,6 +775,210 @@ namespace
             keys->push_back(key);
         }
     }
+
+    std::vector<std::wstring> XmpKeywordsFromTags(std::wstring_view tags)
+    {
+        std::vector<std::wstring> keywords;
+        std::wstring current;
+        for (const wchar_t character : tags)
+        {
+            if (character == L',' || character == L';' || character == L'\n' || character == L'\r')
+            {
+                std::wstring keyword = TrimWhitespace(std::move(current));
+                current.clear();
+                if (!keyword.empty())
+                {
+                    keywords.push_back(std::move(keyword));
+                }
+                continue;
+            }
+            current.push_back(character);
+        }
+
+        std::wstring keyword = TrimWhitespace(std::move(current));
+        if (!keyword.empty())
+        {
+            keywords.push_back(std::move(keyword));
+        }
+        return keywords;
+    }
+
+    std::wstring TagsFromXmpKeywords(const std::vector<std::wstring>& keywords)
+    {
+        std::wstring tags;
+        for (const std::wstring& keyword : keywords)
+        {
+            if (!tags.empty())
+            {
+                tags.append(L", ");
+            }
+            tags.append(keyword);
+        }
+        return tags;
+    }
+
+    bool HasBrowserRelevantXmpMetadata(const hyperbrowse::services::XmpSidecarMetadata& metadata)
+    {
+        return metadata.rating.has_value()
+            || metadata.keywords.has_value()
+            || metadata.label.has_value();
+    }
+
+    bool HasXmpSidecarUpdates(const hyperbrowse::services::XmpSidecarUpdate& update)
+    {
+        return update.rating.update
+            || update.label.update
+            || update.keywords.update
+            || update.title.update
+            || update.description.update
+            || update.creator.update
+            || update.copyright.update;
+    }
+
+    bool DeleteXmpSidecarFile(const std::wstring& path,
+                              bool recycle,
+                              HWND ownerWindow,
+                              std::wstring* errorMessage)
+    {
+        if (!recycle)
+        {
+            if (DeleteFileW(path.c_str()))
+            {
+                return true;
+            }
+            if (errorMessage)
+            {
+                *errorMessage = FormatWin32Error(L"Deleting the XMP sidecar", GetLastError());
+            }
+            return false;
+        }
+
+        std::wstring from(path);
+        from.push_back(L'\0');
+        from.push_back(L'\0');
+        SHFILEOPSTRUCTW operation{};
+        operation.hwnd = ownerWindow;
+        operation.wFunc = FO_DELETE;
+        operation.pFrom = from.c_str();
+        operation.fFlags = FOF_ALLOWUNDO | FOF_NOERRORUI | FOF_NOCONFIRMATION | FOF_SILENT;
+        const int result = SHFileOperationW(&operation);
+        if (result == 0 && !operation.fAnyOperationsAborted)
+        {
+            return true;
+        }
+        if (errorMessage)
+        {
+            *errorMessage = FormatWin32Error(
+                L"Moving the XMP sidecar to the Recycle Bin",
+                result == 0 ? ERROR_CANCELLED : static_cast<DWORD>(result));
+        }
+        return false;
+    }
+
+    bool PerformXmpSidecarFileOperation(hyperbrowse::services::FileOperationType type,
+                                        hyperbrowse::services::FileConflictPolicy conflictPolicy,
+                                        std::wstring_view sourceImagePath,
+                                        std::wstring_view destinationImagePath,
+                                        HWND ownerWindow,
+                                        std::wstring* errorMessage)
+    {
+        if (!hyperbrowse::services::IsXmpSidecarSupportedImagePath(sourceImagePath)
+            && !hyperbrowse::services::IsXmpSidecarSupportedImagePath(destinationImagePath))
+        {
+            return true;
+        }
+
+        const std::wstring sourceSidecar = hyperbrowse::services::XmpSidecarPathForImage(sourceImagePath);
+        const DWORD sourceAttributes = GetFileAttributesW(sourceSidecar.c_str());
+        if (sourceAttributes == INVALID_FILE_ATTRIBUTES)
+        {
+            const DWORD error = GetLastError();
+            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+            {
+                return true;
+            }
+            if (errorMessage)
+            {
+                *errorMessage = FormatWin32Error(L"Accessing the source XMP sidecar", error);
+            }
+            return false;
+        }
+        if ((sourceAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        {
+            if (errorMessage)
+            {
+                *errorMessage = L"The source XMP sidecar path is a directory.";
+            }
+            return false;
+        }
+
+        if (type == hyperbrowse::services::FileOperationType::DeleteRecycleBin
+            || type == hyperbrowse::services::FileOperationType::DeletePermanent)
+        {
+            return DeleteXmpSidecarFile(
+                sourceSidecar,
+                type == hyperbrowse::services::FileOperationType::DeleteRecycleBin,
+                ownerWindow,
+                errorMessage);
+        }
+
+        if (destinationImagePath.empty())
+        {
+            return true;
+        }
+        const std::wstring destinationSidecar =
+            hyperbrowse::services::XmpSidecarPathForImage(destinationImagePath);
+        if (hyperbrowse::util::NormalizePathForComparison(sourceSidecar)
+            == hyperbrowse::util::NormalizePathForComparison(destinationSidecar))
+        {
+            return true;
+        }
+
+        const DWORD destinationAttributes = GetFileAttributesW(destinationSidecar.c_str());
+        const bool destinationExists = destinationAttributes != INVALID_FILE_ATTRIBUTES;
+        const bool overwrite = conflictPolicy == hyperbrowse::services::FileConflictPolicy::OverwriteExisting;
+        if (destinationExists && !overwrite)
+        {
+            if (errorMessage)
+            {
+                *errorMessage = L"The destination XMP sidecar already exists and was preserved: ";
+                errorMessage->append(destinationSidecar);
+            }
+            return false;
+        }
+
+        if (type == hyperbrowse::services::FileOperationType::Copy)
+        {
+            if (!CopyFileW(sourceSidecar.c_str(), destinationSidecar.c_str(), overwrite ? FALSE : TRUE))
+            {
+                if (errorMessage)
+                {
+                    *errorMessage = FormatWin32Error(L"Copying the XMP sidecar", GetLastError());
+                }
+                return false;
+            }
+            return true;
+        }
+
+        if (type == hyperbrowse::services::FileOperationType::Move
+            || type == hyperbrowse::services::FileOperationType::Rename)
+        {
+            DWORD flags = MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH;
+            if (overwrite)
+            {
+                flags |= MOVEFILE_REPLACE_EXISTING;
+            }
+            if (!MoveFileExW(sourceSidecar.c_str(), destinationSidecar.c_str(), flags))
+            {
+                if (errorMessage)
+                {
+                    *errorMessage = FormatWin32Error(L"Moving the XMP sidecar", GetLastError());
+                }
+                return false;
+            }
+        }
+        return true;
+    }
 }
 
 namespace hyperbrowse::services
@@ -783,6 +1000,7 @@ namespace hyperbrowse::services
             lockFilePath_ = (fs::path(storageDirectory_) / kMetadataLockFileName).wstring();
         }
 
+        xmpWorker_ = std::thread(&UserMetadataStore::XmpSidecarWorkerLoop, this);
         saveWorker_ = std::thread(&UserMetadataStore::SaveWorkerLoop, this);
     }
 
@@ -791,13 +1009,41 @@ namespace hyperbrowse::services
         Shutdown();
     }
 
-    UserMetadataEntry UserMetadataStore::EntryForPath(std::wstring_view filePath) const
+    UserMetadataEntry UserMetadataStore::EntryForPath(std::wstring_view filePath, bool requestXmpRead) const
     {
         const std::wstring normalizedPath = util::NormalizePathForComparison(filePath);
         std::scoped_lock lock(mutex_);
         EnsureLoadedLocked();
         const auto iterator = entries_.find(normalizedPath);
-        return iterator == entries_.end() ? UserMetadataEntry{} : iterator->second;
+        UserMetadataEntry entry = iterator == entries_.end() ? UserMetadataEntry{} : iterator->second;
+        if (IsXmpSidecarSupportedImagePath(filePath))
+        {
+            if (requestXmpRead)
+            {
+                QueueXmpReadLocked(std::wstring(filePath), normalizedPath);
+            }
+            const auto sidecar = xmpSidecarCache_.find(normalizedPath);
+            if (sidecar != xmpSidecarCache_.end()
+                && sidecar->second.checked
+                && !sidecar->second.loading
+                && sidecar->second.result.status == XmpSidecarReadStatus::Loaded)
+            {
+                const XmpSidecarMetadata& metadata = sidecar->second.result.metadata;
+                if (metadata.rating)
+                {
+                    entry.rating = *metadata.rating;
+                }
+                if (metadata.keywords)
+                {
+                    entry.tags = TagsFromXmpKeywords(*metadata.keywords);
+                }
+                if (metadata.label)
+                {
+                    entry.colorLabel = *metadata.label;
+                }
+            }
+        }
+        return entry;
     }
 
     void UserMetadataStore::SetRating(const std::vector<std::wstring>& filePaths, int rating)
@@ -807,7 +1053,7 @@ namespace hyperbrowse::services
             return;
         }
 
-        rating = std::clamp(rating, 0, 5);
+        rating = std::clamp(rating, -1, 5);
         std::vector<std::wstring> changedKeys;
         std::scoped_lock lock(mutex_);
         EnsureLoadedLocked();
@@ -822,6 +1068,10 @@ namespace hyperbrowse::services
             const int previousRating = existing == entries_.end() ? 0 : existing->second.rating;
             if (previousRating == rating)
             {
+                XmpSidecarUpdate update;
+                update.rating.update = true;
+                update.rating.value = rating;
+                QueueXmpWriteLocked(filePath, std::move(update));
                 continue;
             }
 
@@ -832,6 +1082,11 @@ namespace hyperbrowse::services
                 entries_.erase(normalizedPath);
             }
             AddUniqueKey(&changedKeys, normalizedPath);
+
+            XmpSidecarUpdate update;
+            update.rating.update = true;
+            update.rating.value = rating;
+            QueueXmpWriteLocked(filePath, std::move(update));
         }
         QueueSaveLocked(changedKeys);
     }
@@ -858,6 +1113,10 @@ namespace hyperbrowse::services
             const std::wstring previousTags = existing == entries_.end() ? std::wstring{} : existing->second.tags;
             if (previousTags == normalizedTags)
             {
+                XmpSidecarUpdate update;
+                update.keywords.update = true;
+                update.keywords.value = XmpKeywordsFromTags(normalizedTags);
+                QueueXmpWriteLocked(filePath, std::move(update));
                 continue;
             }
 
@@ -868,13 +1127,94 @@ namespace hyperbrowse::services
                 entries_.erase(normalizedPath);
             }
             AddUniqueKey(&changedKeys, normalizedPath);
+
+            XmpSidecarUpdate update;
+            update.keywords.update = true;
+            update.keywords.value = XmpKeywordsFromTags(normalizedTags);
+            QueueXmpWriteLocked(filePath, std::move(update));
         }
         QueueSaveLocked(changedKeys);
     }
 
+    void UserMetadataStore::SetPicked(const std::vector<std::wstring>& filePaths, bool picked)
+    {
+        if (filePaths.empty())
+        {
+            return;
+        }
+
+        std::vector<std::wstring> changedKeys;
+        std::scoped_lock lock(mutex_);
+        EnsureLoadedLocked();
+        for (const std::wstring& filePath : filePaths)
+        {
+            const std::wstring normalizedPath = util::NormalizePathForComparison(filePath);
+            if (normalizedPath.empty())
+            {
+                continue;
+            }
+            const auto existing = entries_.find(normalizedPath);
+            const bool previousPicked = existing != entries_.end() && existing->second.picked;
+            if (previousPicked == picked)
+            {
+                continue;
+            }
+
+            UserMetadataEntry& entry = entries_[normalizedPath];
+            entry.picked = picked;
+            if (IsEmptyEntry(entry))
+            {
+                entries_.erase(normalizedPath);
+            }
+            AddUniqueKey(&changedKeys, normalizedPath);
+        }
+        QueueSaveLocked(changedKeys);
+    }
+
+    void UserMetadataStore::SetXmpSidecarFields(const std::vector<std::wstring>& filePaths,
+                                                 const XmpSidecarUpdate& update)
+    {
+        if (filePaths.empty())
+        {
+            return;
+        }
+
+        std::scoped_lock lock(mutex_);
+        for (const std::wstring& filePath : filePaths)
+        {
+            QueueXmpWriteLocked(filePath, update);
+        }
+    }
+
+    void UserMetadataStore::BackfillXmpSidecars(const std::vector<std::wstring>& filePaths)
+    {
+        if (filePaths.empty())
+        {
+            return;
+        }
+
+        std::scoped_lock lock(mutex_);
+        EnsureLoadedLocked();
+        for (const std::wstring& filePath : filePaths)
+        {
+            const std::wstring normalizedPath = util::NormalizePathForComparison(filePath);
+            if (normalizedPath.empty())
+            {
+                continue;
+            }
+            const auto existing = entries_.find(normalizedPath);
+            QueueXmpBackfillLocked(
+                filePath,
+                existing == entries_.end() ? UserMetadataEntry{} : existing->second);
+        }
+    }
+
     void UserMetadataStore::ApplyFileOperationUpdate(FileOperationType type,
                                                      const std::vector<std::wstring>& sourcePaths,
-                                                     const std::vector<std::wstring>& createdPaths)
+                                                     const std::vector<std::wstring>& createdPaths,
+                                                     const std::vector<FileOperationPathState>& createdPathStates,
+                                                     FileConflictPolicy conflictPolicy,
+                                                     HWND ownerWindow)
     {
         std::scoped_lock lock(mutex_);
         EnsureLoadedLocked();
@@ -887,6 +1227,8 @@ namespace hyperbrowse::services
             for (const std::wstring& path : sourcePaths)
             {
                 normalizedSources.push_back(util::NormalizePathForComparison(path));
+                InvalidateXmpSidecarCacheLocked(path, true);
+                QueueXmpFileOperationLocked(type, path, {}, conflictPolicy, ownerWindow);
             }
 
             for (auto iterator = entries_.begin(); iterator != entries_.end();)
@@ -908,62 +1250,170 @@ namespace hyperbrowse::services
         }
         else if (type == FileOperationType::Rename || type == FileOperationType::Move || type == FileOperationType::Copy)
         {
-            const auto originalEntries = entries_;
             const std::size_t pairCount = std::min(sourcePaths.size(), createdPaths.size());
+            std::vector<std::wstring> normalizedSources(pairCount);
+            std::vector<std::wstring> normalizedCreatedPaths(pairCount);
+            std::vector<DWORD> destinationAttributes(pairCount, INVALID_FILE_ATTRIBUTES);
+            bool fileOnlyUpdate = pairCount > 0;
             for (std::size_t index = 0; index < pairCount; ++index)
             {
-                const std::wstring sourceKey = util::NormalizePathForComparison(sourcePaths[index]);
-                const std::wstring createdKey = util::NormalizePathForComparison(createdPaths[index]);
+                normalizedSources[index] = util::NormalizePathForComparison(sourcePaths[index]);
+                normalizedCreatedPaths[index] = util::NormalizePathForComparison(createdPaths[index]);
+                const std::wstring& sourceKey = normalizedSources[index];
+                const std::wstring& createdKey = normalizedCreatedPaths[index];
                 if (sourceKey.empty() || createdKey.empty() || sourceKey == createdKey)
                 {
                     continue;
                 }
 
-                std::vector<std::pair<std::wstring, UserMetadataEntry>> remappedEntries;
-                for (const auto& [path, entry] : originalEntries)
+                const bool hasCapturedState = index < createdPathStates.size()
+                    && createdPathStates[index].valid;
+                destinationAttributes[index] = hasCapturedState
+                    ? createdPathStates[index].attributes
+                    : GetFileAttributesW(createdPaths[index].c_str());
+                if (destinationAttributes[index] == INVALID_FILE_ATTRIBUTES
+                    || (destinationAttributes[index] & FILE_ATTRIBUTE_DIRECTORY) != 0)
                 {
-                    if (IsSameOrDescendant(path, sourceKey))
+                    fileOnlyUpdate = false;
+                }
+
+                if (type == FileOperationType::Move || type == FileOperationType::Rename)
+                {
+                    InvalidateXmpSidecarCacheLocked(sourcePaths[index], true);
+                }
+                InvalidateXmpSidecarCacheLocked(createdPaths[index], true);
+                if (destinationAttributes[index] != INVALID_FILE_ATTRIBUTES
+                    && (destinationAttributes[index] & FILE_ATTRIBUTE_DIRECTORY) == 0)
+                {
+                    QueueXmpFileOperationLocked(
+                        type,
+                        sourcePaths[index],
+                        createdPaths[index],
+                        conflictPolicy,
+                        ownerWindow);
+                }
+            }
+
+            if (fileOnlyUpdate)
+            {
+                std::vector<std::optional<UserMetadataEntry>> sourceEntries(pairCount);
+                for (std::size_t index = 0; index < pairCount; ++index)
+                {
+                    const std::wstring& sourceKey = normalizedSources[index];
+                    const std::wstring& createdKey = normalizedCreatedPaths[index];
+                    if (sourceKey.empty() || createdKey.empty() || sourceKey == createdKey)
                     {
-                        remappedEntries.emplace_back(RemapPath(sourceKey, createdKey, path), entry);
+                        continue;
+                    }
+
+                    const auto sourceEntry = entries_.find(sourceKey);
+                    if (sourceEntry != entries_.end())
+                    {
+                        sourceEntries[index] = sourceEntry->second;
                     }
                 }
 
-                if (type == FileOperationType::Rename || type == FileOperationType::Move)
+                std::unordered_set<std::wstring> changedKeySet;
+                changedKeySet.reserve(pairCount);
+                const auto addChangedKey = [&](const std::wstring& key)
                 {
-                    std::vector<std::wstring> sourceKeysToErase;
-                    for (const auto& [path, unusedEntry] : entries_)
+                    if (changedKeySet.insert(key).second)
                     {
-                        (void)unusedEntry;
-                        if (IsSameOrDescendant(path, sourceKey))
+                        changedKeys.push_back(key);
+                    }
+                };
+
+                for (std::size_t index = 0; index < pairCount; ++index)
+                {
+                    const std::wstring& sourceKey = normalizedSources[index];
+                    const std::wstring& createdKey = normalizedCreatedPaths[index];
+                    if (sourceKey.empty() || createdKey.empty() || sourceKey == createdKey)
+                    {
+                        continue;
+                    }
+
+                    if (type == FileOperationType::Rename || type == FileOperationType::Move)
+                    {
+                        if (entries_.erase(sourceKey) > 0)
                         {
-                            sourceKeysToErase.push_back(path);
+                            addChangedKey(sourceKey);
                         }
                     }
-                    for (const std::wstring& path : sourceKeysToErase)
+
+                    if (!sourceEntries[index])
                     {
-                        entries_.erase(path);
-                        AddUniqueKey(&changedKeys, path);
+                        if (entries_.erase(createdKey) > 0)
+                        {
+                            addChangedKey(createdKey);
+                        }
+                        continue;
+                    }
+
+                    const auto existing = entries_.find(createdKey);
+                    if (existing == entries_.end() || existing->second != *sourceEntries[index])
+                    {
+                        entries_[createdKey] = *sourceEntries[index];
+                        addChangedKey(createdKey);
                     }
                 }
-
-                const DWORD destinationAttributes = GetFileAttributesW(createdPaths[index].c_str());
-                const bool destinationIsDirectory = destinationAttributes != INVALID_FILE_ATTRIBUTES
-                    && (destinationAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-                if (!destinationIsDirectory && remappedEntries.empty())
+            }
+            else
+            {
+                const auto originalEntries = entries_;
+                for (std::size_t index = 0; index < pairCount; ++index)
                 {
-                    if (entries_.erase(createdKey) > 0)
+                    const std::wstring& sourceKey = normalizedSources[index];
+                    const std::wstring& createdKey = normalizedCreatedPaths[index];
+                    if (sourceKey.empty() || createdKey.empty() || sourceKey == createdKey)
                     {
-                        AddUniqueKey(&changedKeys, createdKey);
+                        continue;
                     }
-                }
 
-                for (auto& [path, entry] : remappedEntries)
-                {
-                    const auto existing = entries_.find(path);
-                    if (existing == entries_.end() || existing->second != entry)
+                    std::vector<std::pair<std::wstring, UserMetadataEntry>> remappedEntries;
+                    for (const auto& [path, entry] : originalEntries)
                     {
-                        entries_[path] = std::move(entry);
-                        AddUniqueKey(&changedKeys, path);
+                        if (IsSameOrDescendant(path, sourceKey))
+                        {
+                            remappedEntries.emplace_back(RemapPath(sourceKey, createdKey, path), entry);
+                        }
+                    }
+
+                    if (type == FileOperationType::Rename || type == FileOperationType::Move)
+                    {
+                        std::vector<std::wstring> sourceKeysToErase;
+                        for (const auto& [path, unusedEntry] : entries_)
+                        {
+                            (void)unusedEntry;
+                            if (IsSameOrDescendant(path, sourceKey))
+                            {
+                                sourceKeysToErase.push_back(path);
+                            }
+                        }
+                        for (const std::wstring& path : sourceKeysToErase)
+                        {
+                            entries_.erase(path);
+                            AddUniqueKey(&changedKeys, path);
+                        }
+                    }
+
+                    const bool destinationIsDirectory = destinationAttributes[index] != INVALID_FILE_ATTRIBUTES
+                        && (destinationAttributes[index] & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                    if (!destinationIsDirectory && remappedEntries.empty())
+                    {
+                        if (entries_.erase(createdKey) > 0)
+                        {
+                            AddUniqueKey(&changedKeys, createdKey);
+                        }
+                    }
+
+                    for (auto& [path, entry] : remappedEntries)
+                    {
+                        const auto existing = entries_.find(path);
+                        if (existing == entries_.end() || existing->second != entry)
+                        {
+                            entries_[path] = std::move(entry);
+                            AddUniqueKey(&changedKeys, path);
+                        }
                     }
                 }
             }
@@ -989,11 +1439,8 @@ namespace hyperbrowse::services
         const std::uint64_t targetGeneration = requestedSaveGeneration_;
         if (targetGeneration == 0)
         {
-            if (errorMessage)
-            {
-                errorMessage->clear();
-            }
-            return true;
+            lock.unlock();
+            return FlushXmpSidecarWork(timeout, errorMessage);
         }
 
         const bool completed = saveFinished_.wait_for(lock, timeout, [&]()
@@ -1011,6 +1458,47 @@ namespace hyperbrowse::services
             return false;
         }
 
+        lock.unlock();
+        return FlushXmpSidecarWork(timeout, errorMessage);
+    }
+
+    bool UserMetadataStore::FlushXmpSidecarWork(std::chrono::milliseconds timeout,
+                                                 std::wstring* errorMessage)
+    {
+        std::unique_lock lock(mutex_);
+        const std::uint64_t targetGeneration = xmpRequestedGeneration_;
+        if (targetGeneration == 0)
+        {
+            if (errorMessage)
+            {
+                errorMessage->clear();
+            }
+            return true;
+        }
+
+        const bool completed = xmpWorkFinished_.wait_for(lock, timeout, [&]()
+        {
+            return xmpCompletedGeneration_ >= targetGeneration || xmpShutdownComplete_;
+        });
+        if (!completed || xmpCompletedGeneration_ < targetGeneration)
+        {
+            if (errorMessage)
+            {
+                *errorMessage = completed
+                    ? L"XMP sidecar work did not finish during shutdown."
+                    : L"Timed out while updating XMP sidecars.";
+            }
+            return false;
+        }
+        if (!lastXmpSidecarError_.empty())
+        {
+            if (errorMessage)
+            {
+                *errorMessage = lastXmpSidecarError_;
+            }
+            return false;
+        }
+
         if (errorMessage)
         {
             errorMessage->clear();
@@ -1021,6 +1509,30 @@ namespace hyperbrowse::services
     void UserMetadataStore::Shutdown()
     {
         notificationWindow_.store(nullptr, std::memory_order_release);
+
+        {
+            std::scoped_lock lock(mutex_);
+            xmpShuttingDown_ = true;
+            for (auto iterator = xmpWorkQueue_.begin(); iterator != xmpWorkQueue_.end();)
+            {
+                if (iterator->kind == XmpWorkItem::Kind::Read)
+                {
+                    const std::wstring normalizedPath =
+                        util::NormalizePathForComparison(iterator->imagePath);
+                    const auto cache = xmpSidecarCache_.find(normalizedPath);
+                    if (cache != xmpSidecarCache_.end())
+                    {
+                        cache->second.loading = false;
+                    }
+                    iterator = xmpWorkQueue_.erase(iterator);
+                }
+                else
+                {
+                    ++iterator;
+                }
+            }
+        }
+        xmpWorkAvailable_.notify_all();
 
         std::uint64_t retryGeneration = 0;
         {
@@ -1034,6 +1546,10 @@ namespace hyperbrowse::services
             std::scoped_lock lock(saveMutex_);
             if (shutdownComplete_)
             {
+                if (xmpWorker_.joinable())
+                {
+                    xmpWorker_.join();
+                }
                 return;
             }
             if (retryGeneration != 0 && requestedSaveGeneration_ == attemptedSaveGeneration_)
@@ -1047,11 +1563,20 @@ namespace hyperbrowse::services
         {
             saveWorker_.join();
         }
+        if (xmpWorker_.joinable())
+        {
+            xmpWorker_.join();
+        }
         {
             std::scoped_lock lock(saveMutex_);
             shutdownComplete_ = true;
         }
+        {
+            std::scoped_lock lock(mutex_);
+            xmpShutdownComplete_ = true;
+        }
         saveFinished_.notify_all();
+        xmpWorkFinished_.notify_all();
     }
 
     void UserMetadataStore::EnsureLoadedLocked() const
@@ -1099,6 +1624,327 @@ namespace hyperbrowse::services
             }
         }
         saveAvailable_.notify_one();
+    }
+
+    void UserMetadataStore::QueueXmpReadLocked(std::wstring imagePath,
+                                                const std::wstring& normalizedPath) const
+    {
+        if (normalizedPath.empty() || xmpShuttingDown_)
+        {
+            return;
+        }
+
+        CachedXmpSidecar& cached = xmpSidecarCache_[normalizedPath];
+        if (cached.checked || cached.loading)
+        {
+            return;
+        }
+        cached.loading = true;
+
+        XmpWorkItem work;
+        work.kind = XmpWorkItem::Kind::Read;
+        work.imagePath = std::move(imagePath);
+        xmpWorkQueue_.push_back(std::move(work));
+        xmpWorkAvailable_.notify_one();
+    }
+
+    void UserMetadataStore::QueueXmpWriteLocked(std::wstring imagePath, XmpSidecarUpdate update)
+    {
+        if (xmpShuttingDown_
+            || !IsXmpSidecarSupportedImagePath(imagePath)
+            || !HasXmpSidecarUpdates(update))
+        {
+            return;
+        }
+
+        const std::wstring normalizedPath = util::NormalizePathForComparison(imagePath);
+        if (normalizedPath.empty())
+        {
+            return;
+        }
+
+        CachedXmpSidecar& cached = xmpSidecarCache_[normalizedPath];
+        cached.loading = true;
+        XmpWorkItem work;
+        work.kind = XmpWorkItem::Kind::Write;
+        work.imagePath = std::move(imagePath);
+        work.update = std::move(update);
+        work.generation = ++xmpRequestedGeneration_;
+        xmpWorkQueue_.push_back(std::move(work));
+        xmpWorkAvailable_.notify_one();
+    }
+
+    void UserMetadataStore::QueueXmpBackfillLocked(std::wstring imagePath,
+                                                    UserMetadataEntry appEntry)
+    {
+        if (xmpShuttingDown_
+            || !IsXmpSidecarSupportedImagePath(imagePath)
+            || (appEntry.rating == 0 && appEntry.tags.empty()))
+        {
+            return;
+        }
+
+        const std::wstring normalizedPath = util::NormalizePathForComparison(imagePath);
+        if (normalizedPath.empty())
+        {
+            return;
+        }
+
+        CachedXmpSidecar& cached = xmpSidecarCache_[normalizedPath];
+        cached.loading = true;
+        XmpWorkItem work;
+        work.kind = XmpWorkItem::Kind::Backfill;
+        work.imagePath = std::move(imagePath);
+        work.appEntry = std::move(appEntry);
+        work.generation = ++xmpRequestedGeneration_;
+        xmpWorkQueue_.push_back(std::move(work));
+        xmpWorkAvailable_.notify_one();
+    }
+
+    void UserMetadataStore::QueueXmpFileOperationLocked(FileOperationType type,
+                                                         std::wstring sourceImagePath,
+                                                         std::wstring destinationImagePath,
+                                                         FileConflictPolicy conflictPolicy,
+                                                         HWND ownerWindow)
+    {
+        if (xmpShuttingDown_)
+        {
+            return;
+        }
+        if (!IsXmpSidecarSupportedImagePath(sourceImagePath)
+            && !IsXmpSidecarSupportedImagePath(destinationImagePath))
+        {
+            return;
+        }
+
+        XmpWorkItem work;
+        work.kind = XmpWorkItem::Kind::FileOperation;
+        work.imagePath = std::move(sourceImagePath);
+        work.destinationImagePath = std::move(destinationImagePath);
+        work.fileOperationType = type;
+        work.conflictPolicy = conflictPolicy;
+        work.ownerWindow = ownerWindow;
+        work.generation = ++xmpRequestedGeneration_;
+        xmpWorkQueue_.push_back(std::move(work));
+        xmpWorkAvailable_.notify_one();
+    }
+
+    void UserMetadataStore::InvalidateXmpSidecarCacheLocked(std::wstring_view imagePath,
+                                                             bool includeDescendants)
+    {
+        const std::wstring normalizedPath = util::NormalizePathForComparison(imagePath);
+        if (normalizedPath.empty())
+        {
+            return;
+        }
+
+        for (auto iterator = xmpSidecarCache_.begin(); iterator != xmpSidecarCache_.end();)
+        {
+            const bool matches = iterator->first == normalizedPath
+                || (includeDescendants && IsSameOrDescendant(iterator->first, normalizedPath));
+            if (matches)
+            {
+                iterator = xmpSidecarCache_.erase(iterator);
+            }
+            else
+            {
+                ++iterator;
+            }
+        }
+    }
+
+    void UserMetadataStore::PostXmpSidecarNotification(UserMetadataSidecarUpdate update) const noexcept
+    {
+        const HWND targetWindow = notificationWindow_.load(std::memory_order_acquire);
+        if (!targetWindow || update.imagePaths.empty())
+        {
+            return;
+        }
+
+        auto* notification = new (std::nothrow) UserMetadataSidecarUpdate(std::move(update));
+        if (!notification)
+        {
+            return;
+        }
+        if (!PostMessageW(targetWindow,
+                          kXmpSidecarMessageId,
+                          0,
+                          reinterpret_cast<LPARAM>(notification)))
+        {
+            delete notification;
+        }
+    }
+
+    void UserMetadataStore::XmpSidecarWorkerLoop() noexcept
+    {
+        for (;;)
+        {
+            XmpWorkItem work;
+            {
+                std::unique_lock lock(mutex_);
+                xmpWorkAvailable_.wait(lock, [this]()
+                {
+                    return xmpShuttingDown_ || !xmpWorkQueue_.empty();
+                });
+                if (xmpWorkQueue_.empty())
+                {
+                    if (xmpShuttingDown_)
+                    {
+                        xmpShutdownComplete_ = true;
+                        xmpWorkFinished_.notify_all();
+                        return;
+                    }
+                    continue;
+                }
+                work = std::move(xmpWorkQueue_.front());
+                xmpWorkQueue_.pop_front();
+            }
+
+            bool succeeded = true;
+            bool shouldNotify = false;
+            std::wstring errorMessage;
+            XmpSidecarReadResult readResult;
+            try
+            {
+                switch (work.kind)
+                {
+                case XmpWorkItem::Kind::Read:
+                    readResult = ReadXmpSidecarForImagePath(work.imagePath);
+                    shouldNotify = readResult.status == XmpSidecarReadStatus::Loaded
+                        && HasBrowserRelevantXmpMetadata(readResult.metadata);
+                    break;
+                case XmpWorkItem::Kind::Write:
+                    succeeded = UpdateXmpSidecarForImagePath(work.imagePath, work.update, &errorMessage);
+                    readResult = ReadXmpSidecarForImagePath(work.imagePath);
+                    shouldNotify = true;
+                    if (succeeded && readResult.status != XmpSidecarReadStatus::Loaded)
+                    {
+                        succeeded = false;
+                        errorMessage = readResult.errorMessage.empty()
+                            ? L"The updated XMP sidecar could not be read back."
+                            : std::move(readResult.errorMessage);
+                    }
+                    break;
+                case XmpWorkItem::Kind::Backfill:
+                    readResult = ReadXmpSidecarForImagePath(work.imagePath);
+                    if (readResult.status == XmpSidecarReadStatus::Failed)
+                    {
+                        succeeded = false;
+                        errorMessage = readResult.errorMessage;
+                        break;
+                    }
+
+                    if (!readResult.metadata.rating && work.appEntry.rating != 0)
+                    {
+                        work.update.rating.update = true;
+                        work.update.rating.value = work.appEntry.rating;
+                    }
+                    if (!readResult.metadata.keywords && !work.appEntry.tags.empty())
+                    {
+                        work.update.keywords.update = true;
+                        work.update.keywords.value = XmpKeywordsFromTags(work.appEntry.tags);
+                    }
+                    if (HasXmpSidecarUpdates(work.update))
+                    {
+                        succeeded = UpdateXmpSidecarForImagePath(work.imagePath, work.update, &errorMessage);
+                        readResult = ReadXmpSidecarForImagePath(work.imagePath);
+                        shouldNotify = true;
+                        if (succeeded && readResult.status != XmpSidecarReadStatus::Loaded)
+                        {
+                            succeeded = false;
+                            errorMessage = readResult.errorMessage.empty()
+                                ? L"The backfilled XMP sidecar could not be read back."
+                                : std::move(readResult.errorMessage);
+                        }
+                    }
+                    break;
+                case XmpWorkItem::Kind::FileOperation:
+                    succeeded = PerformXmpSidecarFileOperation(
+                        work.fileOperationType,
+                        work.conflictPolicy,
+                        work.imagePath,
+                        work.destinationImagePath,
+                        work.ownerWindow,
+                        &errorMessage);
+                    shouldNotify = true;
+                    break;
+                }
+            }
+            catch (const std::exception&)
+            {
+                succeeded = false;
+                errorMessage = L"XMP sidecar work failed unexpectedly.";
+                shouldNotify = work.kind != XmpWorkItem::Kind::Read;
+            }
+            catch (...)
+            {
+                succeeded = false;
+                errorMessage = L"XMP sidecar work failed unexpectedly.";
+                shouldNotify = work.kind != XmpWorkItem::Kind::Read;
+            }
+
+            UserMetadataSidecarUpdate notification;
+            if (shouldNotify)
+            {
+                notification.imagePaths.push_back(work.imagePath);
+                if (!work.destinationImagePath.empty())
+                {
+                    notification.imagePaths.push_back(work.destinationImagePath);
+                }
+                notification.errorMessage = errorMessage;
+            }
+
+            {
+                std::scoped_lock lock(mutex_);
+                if (work.kind == XmpWorkItem::Kind::FileOperation)
+                {
+                    if (work.fileOperationType != FileOperationType::Copy)
+                    {
+                        InvalidateXmpSidecarCacheLocked(work.imagePath, true);
+                    }
+                    InvalidateXmpSidecarCacheLocked(work.destinationImagePath, true);
+                }
+                else
+                {
+                    const std::wstring normalizedPath =
+                        util::NormalizePathForComparison(work.imagePath);
+                    if (!normalizedPath.empty())
+                    {
+                        CachedXmpSidecar& cached = xmpSidecarCache_[normalizedPath];
+                        cached.loading = false;
+                        if (readResult.status != XmpSidecarReadStatus::NotApplicable)
+                        {
+                            cached.checked = true;
+                            cached.result = std::move(readResult);
+                        }
+                        else
+                        {
+                            cached.checked = false;
+                        }
+                    }
+                }
+
+                if (work.generation != 0)
+                {
+                    xmpCompletedGeneration_ = (std::max)(xmpCompletedGeneration_, work.generation);
+                    if (succeeded)
+                    {
+                        lastXmpSidecarError_.clear();
+                    }
+                    else
+                    {
+                        lastXmpSidecarError_ = errorMessage.empty()
+                            ? L"XMP sidecar work failed."
+                            : errorMessage;
+                    }
+                }
+            }
+            xmpWorkFinished_.notify_all();
+            if (shouldNotify)
+            {
+                PostXmpSidecarNotification(std::move(notification));
+            }
+        }
     }
 
     void UserMetadataStore::SaveWorkerLoop() noexcept
@@ -1295,6 +2141,6 @@ namespace hyperbrowse::services
 
     bool UserMetadataStore::IsEmptyEntry(const UserMetadataEntry& entry) noexcept
     {
-        return entry.rating <= 0 && entry.tags.empty();
+        return entry.rating == 0 && entry.tags.empty() && !entry.picked;
     }
 }

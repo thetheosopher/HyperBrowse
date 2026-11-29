@@ -805,6 +805,32 @@ namespace hyperbrowse::ui
         UpdateMenuState();
     }
 
+    void MainWindow::SetSelectionColorLabel(int labelIndex)
+    {
+        static constexpr std::array<std::wstring_view, 6> colorLabels{
+            L"", L"Red", L"Yellow", L"Green", L"Blue", L"Purple"};
+        if (!userMetadataStore_ || labelIndex < 0 || labelIndex >= static_cast<int>(colorLabels.size()))
+        {
+            return;
+        }
+
+        const std::vector<std::wstring> selectedPaths = browserPaneController_
+            ? browserPaneController_->SelectedFilePathsSnapshot()
+            : std::vector<std::wstring>{};
+        if (selectedPaths.empty())
+        {
+            MessageBoxW(hwnd_, L"Select one or more NEF or NRW images first.", L"Set Color Label", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+
+        services::XmpSidecarUpdate update;
+        update.label.update = true;
+        update.label.value = std::wstring(colorLabels[static_cast<std::size_t>(labelIndex)]);
+        userMetadataStore_->SetXmpSidecarFields(selectedPaths, update);
+        RefreshBrowserPane();
+        UpdateMenuState();
+    }
+
     void MainWindow::EditSelectionTags()
     {
         if (!browserPaneController_ || !userMetadataStore_)
@@ -860,27 +886,239 @@ namespace hyperbrowse::ui
         UpdateMenuState();
     }
 
-    int MainWindow::CommonSelectionRating() const
+    void MainWindow::ToggleSelectionPick()
     {
         if (!browserPaneController_ || !userMetadataStore_)
         {
-            return -1;
+            return;
         }
 
         const std::vector<std::wstring> selectedPaths = browserPaneController_->SelectedFilePathsSnapshot();
         if (selectedPaths.empty())
         {
-            return -1;
+            MessageBoxW(hwnd_, L"Select one or more images first.", L"Pick", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+
+        userMetadataStore_->SetPicked(selectedPaths, !CommonSelectionPicked().value_or(false));
+        RefreshBrowserPane();
+        UpdateMenuState();
+    }
+
+    void MainWindow::EditSelectionXmpMetadata()
+    {
+        if (!browserPaneController_ || !browserModel_ || !userMetadataStore_)
+        {
+            return;
+        }
+
+        const std::vector<std::wstring> selectedPaths = browserPaneController_->SelectedFilePathsSnapshot();
+        if (selectedPaths.size() != 1 || !services::IsXmpSidecarSupportedImagePath(selectedPaths.front()))
+        {
+            MessageBoxW(hwnd_, L"Select one NEF or NRW image first.", L"Edit XMP Metadata", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+
+        const int modelIndex = browserModel_->FindItemIndexByPath(selectedPaths.front());
+        const auto metadata = modelIndex >= 0
+            ? browserPaneController_->FindCachedMetadataForModelIndex(modelIndex)
+            : nullptr;
+        if (!metadata || !metadata->xmpSidecarChecked)
+        {
+            if (modelIndex >= 0)
+            {
+                browserPaneController_->RequestMetadataForModelIndices({modelIndex});
+            }
+            MessageBoxW(hwnd_,
+                        L"Image metadata is still loading. Try editing the XMP fields again in a moment.",
+                        L"Edit XMP Metadata",
+                        MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        if (!metadata->xmpSidecarError.empty())
+        {
+            std::wstring message = L"The XMP sidecar could not be read:\r\n";
+            message.append(metadata->xmpSidecarError);
+            MessageBoxW(hwnd_, message.c_str(), L"Edit XMP Metadata", MB_OK | MB_ICONWARNING);
+            return;
+        }
+
+        std::wstring title = metadata->xmpSidecar.title.value_or(metadata->title);
+        std::wstring description = metadata->xmpSidecar.description.value_or(metadata->comment);
+        std::wstring creator = metadata->xmpSidecar.creator.value_or(metadata->author);
+        std::wstring copyright = metadata->xmpSidecar.copyright.value_or(metadata->copyright);
+        const auto promptField = [this](const std::wstring& fieldName,
+                                        const std::wstring& instruction,
+                                        const std::wstring& confirmLabel,
+                                        std::wstring* value)
+        {
+            const std::wstring titleText = L"Edit XMP " + fieldName;
+            return PromptForSingleLineText(hwnd_,
+                                           instance_,
+                                           appTextSize_,
+                                           themeMode_ == ThemeMode::Dark,
+                                           titleText,
+                                           instruction,
+                                           confirmLabel,
+                                           *value,
+                                           0,
+                                           -1,
+                                           value);
+        };
+        if (!promptField(L"Title", L"Title (leave blank to clear)", L"Next", &title)
+            || !promptField(L"Description", L"Description (leave blank to clear)", L"Next", &description)
+            || !promptField(L"Creator", L"Creator (leave blank to clear)", L"Next", &creator)
+            || !promptField(L"Copyright", L"Copyright (leave blank to clear)", L"Apply", &copyright))
+        {
+            return;
+        }
+
+        services::XmpSidecarUpdate update;
+        update.title.update = true;
+        update.title.value = std::move(title);
+        update.description.update = true;
+        update.description.value = std::move(description);
+        update.creator.update = true;
+        update.creator.value = std::move(creator);
+        update.copyright.update = true;
+        update.copyright.value = std::move(copyright);
+        userMetadataStore_->SetXmpSidecarFields(selectedPaths, update);
+        RefreshBrowserPane();
+        UpdateMenuState();
+    }
+
+    void MainWindow::BackfillSelectionXmp()
+    {
+        if (!userMetadataStore_ || !SelectedPathsSupportXmpSidecars())
+        {
+            MessageBoxW(hwnd_,
+                        L"Select one or more NEF or NRW images first.",
+                        L"Backfill XMP Sidecars",
+                        MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+
+        const int choice = MessageBoxW(
+            hwnd_,
+            L"Copy missing local ratings and keywords into the selected XMP sidecars? Existing XMP values will be preserved.",
+            L"Backfill XMP Sidecars",
+            MB_YESNO | MB_ICONQUESTION);
+        if (choice != IDYES)
+        {
+            return;
+        }
+
+        userMetadataStore_->BackfillXmpSidecars(browserPaneController_->SelectedFilePathsSnapshot());
+    }
+
+    int MainWindow::CommonSelectionRating(bool requestXmpReads) const
+    {
+        if (!browserPaneController_ || !userMetadataStore_)
+        {
+            return -2;
+        }
+
+        const std::vector<std::wstring> selectedPaths = browserPaneController_->SelectedFilePathsSnapshot();
+        if (selectedPaths.empty())
+        {
+            return -2;
         }
 
         std::vector<int> ratings;
         ratings.reserve(selectedPaths.size());
         for (const std::wstring& path : selectedPaths)
         {
-            ratings.push_back(userMetadataStore_->EntryForPath(path).rating);
+            ratings.push_back(userMetadataStore_->EntryForPath(path, requestXmpReads).rating);
         }
 
         return SelectionRatingPolicy::CommonRating(ratings);
+    }
+
+    std::optional<std::wstring> MainWindow::CommonSelectionColorLabel() const
+    {
+        if (!browserPaneController_ || !browserModel_)
+        {
+            return std::nullopt;
+        }
+
+        const std::vector<std::wstring> selectedPaths = browserPaneController_->SelectedFilePathsSnapshot();
+        if (selectedPaths.empty())
+        {
+            return std::nullopt;
+        }
+
+        std::optional<std::wstring> commonLabel;
+        for (const std::wstring& path : selectedPaths)
+        {
+            if (!services::IsXmpSidecarSupportedImagePath(path))
+            {
+                return std::nullopt;
+            }
+
+            const int modelIndex = browserModel_->FindItemIndexByPath(path);
+            const auto metadata = modelIndex >= 0
+                ? browserPaneController_->FindCachedMetadataForModelIndex(modelIndex)
+                : nullptr;
+            if (!metadata || !metadata->xmpSidecarChecked || !metadata->xmpSidecarError.empty())
+            {
+                return std::nullopt;
+            }
+
+            const std::wstring label = metadata->xmpSidecar.label.value_or(L"");
+            if (!commonLabel)
+            {
+                commonLabel = label;
+            }
+            else if (!util::EqualsIgnoreCaseOrdinal(*commonLabel, label))
+            {
+                return std::nullopt;
+            }
+        }
+        return commonLabel;
+    }
+
+    std::optional<bool> MainWindow::CommonSelectionPicked() const
+    {
+        if (!browserPaneController_ || !userMetadataStore_)
+        {
+            return std::nullopt;
+        }
+
+        const std::vector<std::wstring> selectedPaths = browserPaneController_->SelectedFilePathsSnapshot();
+        if (selectedPaths.empty())
+        {
+            return std::nullopt;
+        }
+
+        std::optional<bool> commonPicked;
+        for (const std::wstring& path : selectedPaths)
+        {
+            const bool picked = userMetadataStore_->EntryForPath(path, false).picked;
+            if (!commonPicked)
+            {
+                commonPicked = picked;
+            }
+            else if (*commonPicked != picked)
+            {
+                return std::nullopt;
+            }
+        }
+        return commonPicked;
+    }
+
+    bool MainWindow::SelectedPathsSupportXmpSidecars() const
+    {
+        if (!browserPaneController_)
+        {
+            return false;
+        }
+
+        const std::vector<std::wstring> selectedPaths = browserPaneController_->SelectedFilePathsSnapshot();
+        return !selectedPaths.empty()
+            && std::all_of(selectedPaths.begin(), selectedPaths.end(), [](const std::wstring& path)
+            {
+                return services::IsXmpSidecarSupportedImagePath(path);
+            });
     }
 
     void MainWindow::StartSlideshow(bool selectionScope)
@@ -1078,14 +1316,22 @@ namespace hyperbrowse::ui
             return;
         }
 
-        operation.createdStates = CaptureFileOperationPathStates(operation.createdPaths);
+        if (update.createdPathStates.size() != operation.createdPaths.size())
+        {
+            return;
+        }
+        operation.createdStates = update.createdPathStates;
         if (!AllFileOperationPathStatesValid(operation.createdStates))
         {
             return;
         }
         if (isCopy)
         {
-            operation.sourceStates = CaptureFileOperationPathStates(operation.sourcePaths);
+            if (update.succeededSourcePathStates.size() != operation.sourcePaths.size())
+            {
+                return;
+            }
+            operation.sourceStates = update.succeededSourcePathStates;
             if (!AllFileOperationPathStatesValid(operation.sourceStates))
             {
                 return;
@@ -1552,13 +1798,19 @@ namespace hyperbrowse::ui
                 }
                 break;
             case services::FileOperationType::Move:
-                for (const std::wstring& sourcePath : update.succeededSourcePaths)
+                if (treeEffects.treeFolderMoveOperation)
                 {
-                    const bool removeByPrefix = treeEffects.treeFolderMoveOperation
-                        && FolderPathsEqual(sourcePath, treeFolderMoveSourcePath);
-                    modelChanged = (removeByPrefix
-                        ? browserModel_->RemoveItemsByPathPrefix(sourcePath)
-                        : browserModel_->RemoveItemByPath(sourcePath)) || modelChanged;
+                    for (const std::wstring& sourcePath : update.succeededSourcePaths)
+                    {
+                        const bool removeByPrefix = FolderPathsEqual(sourcePath, treeFolderMoveSourcePath);
+                        modelChanged = (removeByPrefix
+                            ? browserModel_->RemoveItemsByPathPrefix(sourcePath)
+                            : browserModel_->RemoveItemByPath(sourcePath)) || modelChanged;
+                    }
+                }
+                else
+                {
+                    modelChanged = browserModel_->RemoveItemsByPath(update.succeededSourcePaths) || modelChanged;
                 }
                 for (const std::wstring& createdPath : update.createdPaths)
                 {
@@ -1730,7 +1982,13 @@ namespace hyperbrowse::ui
 
         if (userMetadataStore_)
         {
-            userMetadataStore_->ApplyFileOperationUpdate(update.type, update.succeededSourcePaths, update.createdPaths);
+            userMetadataStore_->ApplyFileOperationUpdate(
+                update.type,
+                update.succeededSourcePaths,
+                update.createdPaths,
+                update.createdPathStates,
+                update.conflictPolicy,
+                activationRestoreWindow);
         }
 
         const bool reloadCurrentFolder = ShouldReloadCurrentFolderForFileOperation(
@@ -1884,23 +2142,26 @@ namespace hyperbrowse::ui
                         || originalType == services::FileOperationType::Rename)
                     {
                         completedEntry->sourcePaths = update.createdPaths;
-                        completedEntry->sourceStates = CaptureFileOperationPathStates(completedEntry->sourcePaths);
+                        completedEntry->sourceStates = update.createdPathStates;
                         completedEntry->undoLeafNames = FileLeafNames(completedEntry->sourcePaths);
-                        undoRedoSucceeded = AllFileOperationPathStatesValid(completedEntry->sourceStates);
+                        undoRedoSucceeded = completedEntry->sourceStates.size() == completedEntry->sourcePaths.size()
+                            && AllFileOperationPathStatesValid(completedEntry->sourceStates);
                     }
                 }
                 else
                 {
                     completedEntry->sourcePaths = update.succeededSourcePaths;
                     completedEntry->createdPaths = update.createdPaths;
-                    completedEntry->createdStates = CaptureFileOperationPathStates(completedEntry->createdPaths);
+                    completedEntry->createdStates = update.createdPathStates;
                     completedEntry->undoLeafNames = FileLeafNames(completedEntry->sourcePaths);
                     completedEntry->redoLeafNames = FileLeafNames(completedEntry->createdPaths);
-                    undoRedoSucceeded = AllFileOperationPathStatesValid(completedEntry->createdStates);
+                    undoRedoSucceeded = completedEntry->createdStates.size() == completedEntry->createdPaths.size()
+                        && AllFileOperationPathStatesValid(completedEntry->createdStates);
                     if (originalType == services::FileOperationType::Copy)
                     {
-                        completedEntry->sourceStates = CaptureFileOperationPathStates(completedEntry->sourcePaths);
+                        completedEntry->sourceStates = update.succeededSourcePathStates;
                         undoRedoSucceeded = undoRedoSucceeded
+                            && completedEntry->sourceStates.size() == completedEntry->sourcePaths.size()
                             && AllFileOperationPathStatesValid(completedEntry->sourceStates);
                     }
                     else

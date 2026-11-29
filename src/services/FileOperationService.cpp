@@ -74,6 +74,28 @@ namespace
         update.release();
     }
 
+    void PostConflictPlanUpdate(
+        HWND targetWindow,
+        std::unique_ptr<hyperbrowse::services::FileOperationConflictPlanUpdate> update,
+        const std::atomic_bool* shutdown = nullptr)
+    {
+        if (!targetWindow || (shutdown && shutdown->load(std::memory_order_acquire)))
+        {
+            return;
+        }
+
+        if (!PostMessageW(targetWindow,
+                          hyperbrowse::services::FileOperationService::kConflictPlanMessageId,
+                          0,
+                          reinterpret_cast<LPARAM>(update.get())))
+        {
+            hyperbrowse::util::IncrementCounter(L"service.file_operation.conflict_plan.post_failed");
+            return;
+        }
+
+        update.release();
+    }
+
     std::wstring PathFromShellItem(IShellItem* item)
     {
         if (!item)
@@ -171,6 +193,8 @@ namespace
         {
             progressTargetWindow_ = targetWindow;
             progressRequestId_ = requestId;
+            hasPostedProgressPercent_ = false;
+            lastPostedProgressPercent_ = 0;
         }
 
         const std::vector<std::wstring>& SucceededSourcePaths() const noexcept
@@ -317,7 +341,7 @@ namespace
             return S_OK;
         }
 
-        HRESULT STDMETHODCALLTYPE UpdateProgress(UINT workCompleted, UINT workTotal) override
+        HRESULT STDMETHODCALLTYPE UpdateProgress(UINT workTotal, UINT workSoFar) override
         {
             if (IsCancellationRequested())
             {
@@ -329,14 +353,27 @@ namespace
                 && sharedState_
                 && !sharedState_->shutdown.load(std::memory_order_acquire))
             {
+                const UINT boundedWorkSoFar = (std::min)(workSoFar, workTotal);
+                const UINT progressPercent = static_cast<UINT>(
+                    (static_cast<std::uint64_t>(boundedWorkSoFar) * 100) / workTotal);
+                if (hasPostedProgressPercent_ && progressPercent <= lastPostedProgressPercent_)
+                {
+                    return S_OK;
+                }
+
                 auto* progress = new hyperbrowse::services::FileOperationProgress();
                 progress->requestId = progressRequestId_;
-                progress->completed = workCompleted;
+                progress->completed = boundedWorkSoFar;
                 progress->total = workTotal;
-                if (!PostMessageW(progressTargetWindow_,
+                if (PostMessageW(progressTargetWindow_,
                                   hyperbrowse::services::FileOperationService::kProgressMessageId,
                                   0,
                                   reinterpret_cast<LPARAM>(progress)))
+                {
+                    hasPostedProgressPercent_ = true;
+                    lastPostedProgressPercent_ = progressPercent;
+                }
+                else
                 {
                     delete progress;
                 }
@@ -414,6 +451,8 @@ namespace
         std::size_t failedCount_{};
         std::shared_ptr<const hyperbrowse::services::FileOperationSharedState> sharedState_;
         std::uint64_t requestId_{};
+        UINT lastPostedProgressPercent_{};
+        bool hasPostedProgressPercent_{};
     };
 
     std::wstring BuildCompletionMessage(hyperbrowse::services::FileOperationType type,
@@ -452,9 +491,67 @@ namespace
 
 namespace hyperbrowse::services
 {
+    bool TryCaptureFileOperationPathState(std::wstring_view path,
+                                          FileOperationPathState* state) noexcept
+    {
+        if (!state || path.empty())
+        {
+            return false;
+        }
+
+        *state = {};
+        const std::wstring pathCopy(path);
+        const HANDLE file = CreateFileW(
+            pathCopy.c_str(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+        {
+            return false;
+        }
+
+        BY_HANDLE_FILE_INFORMATION information{};
+        const bool captured = GetFileInformationByHandle(file, &information) != FALSE;
+        CloseHandle(file);
+        if (!captured)
+        {
+            return false;
+        }
+
+        state->volumeSerial = information.dwVolumeSerialNumber;
+        state->fileIndex = (static_cast<std::uint64_t>(information.nFileIndexHigh) << 32)
+            | information.nFileIndexLow;
+        state->size = (static_cast<std::uint64_t>(information.nFileSizeHigh) << 32)
+            | information.nFileSizeLow;
+        state->lastWriteTime = (static_cast<std::uint64_t>(information.ftLastWriteTime.dwHighDateTime) << 32)
+            | information.ftLastWriteTime.dwLowDateTime;
+        state->attributes = information.dwFileAttributes;
+        state->valid = true;
+        return true;
+    }
+
+    std::vector<FileOperationPathState> CaptureFileOperationPathStates(
+        const std::vector<std::wstring>& paths)
+    {
+        std::vector<FileOperationPathState> states;
+        states.reserve(paths.size());
+        for (const std::wstring& path : paths)
+        {
+            FileOperationPathState state;
+            TryCaptureFileOperationPathState(path, &state);
+            states.push_back(state);
+        }
+        return states;
+    }
+
     FileConflictPlan PlanDestinationConflicts(const std::vector<std::wstring>& sourcePaths,
                                               std::wstring_view destinationFolder,
-                                              FileConflictPolicy conflictPolicy)
+                                              FileConflictPolicy conflictPolicy,
+                                              const std::function<bool()>& shouldCancel)
     {
         FileConflictPlan plan;
         if (destinationFolder.empty()
@@ -473,6 +570,11 @@ namespace hyperbrowse::services
 
         for (std::size_t index = 0; index < sourcePaths.size(); ++index)
         {
+            if (shouldCancel && shouldCancel())
+            {
+                return plan;
+            }
+
             const std::wstring fileName = fs::path(sourcePaths[index]).filename().wstring();
             if (fileName.empty())
             {
@@ -499,6 +601,11 @@ namespace hyperbrowse::services
 
             for (std::size_t suffix = 1;; ++suffix)
             {
+                if (shouldCancel && shouldCancel())
+                {
+                    return plan;
+                }
+
                 const std::wstring renamedFileName = BuildNumericSuffixFileName(fileName, suffix);
                 const std::wstring renamedKey = BuildCaseInsensitiveKey(renamedFileName);
                 if (queuedNames.contains(renamedKey) || PathExists(destinationRoot / renamedFileName))
@@ -588,6 +695,74 @@ namespace hyperbrowse::services
     bool FileOperationService::IsShutdownRequested() const noexcept
     {
         return sharedState_->shutdown.load(std::memory_order_acquire);
+    }
+
+    std::uint64_t FileOperationService::StartConflictPlanning(
+        HWND targetWindow,
+        std::vector<std::wstring> sourcePaths,
+        std::wstring destinationFolder)
+    {
+        Cancel();
+
+        const std::uint64_t requestId = nextRequestId_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        sharedState_->activeRequestId.store(requestId, std::memory_order_release);
+        sharedState_->cancellationRequested.store(false, std::memory_order_release);
+
+        const bool accepted = executor_.Post(
+            [sharedState = sharedState_,
+             targetWindow,
+             sourcePaths = std::move(sourcePaths),
+             destinationFolder = std::move(destinationFolder),
+             requestId]() mutable
+        {
+            auto update = std::make_unique<FileOperationConflictPlanUpdate>();
+            update->requestId = requestId;
+
+            const auto isCancelled = [&]()
+            {
+                return sharedState->shutdown.load(std::memory_order_acquire)
+                    || sharedState->cancellationRequested.load(std::memory_order_acquire)
+                    || sharedState->activeRequestId.load(std::memory_order_acquire) != requestId;
+            };
+
+            try
+            {
+                update->conflictPlan = PlanDestinationConflicts(
+                    sourcePaths,
+                    destinationFolder,
+                    FileConflictPolicy::AutoRenameNumericSuffix,
+                    isCancelled);
+                update->cancelled = isCancelled();
+                if (update->cancelled)
+                {
+                    update->conflictPlan = {};
+                }
+            }
+            catch (const std::exception&)
+            {
+                update->message = L"Could not check destination filename conflicts.";
+            }
+            catch (...)
+            {
+                update->message = L"Could not check destination filename conflicts.";
+            }
+
+            PostConflictPlanUpdate(targetWindow, std::move(update), &sharedState->shutdown);
+        });
+
+        if (!accepted)
+        {
+            util::IncrementCounter(L"service.file_operation.conflict_plan.queue_rejected");
+            auto update = std::make_unique<FileOperationConflictPlanUpdate>();
+            update->requestId = requestId;
+            update->message = L"The destination filename check could not be queued.";
+            PostConflictPlanUpdate(targetWindow, std::move(update), &sharedState_->shutdown);
+        }
+
+        util::RecordMaximum(L"service.file_operation.queue_depth_peak",
+                            executor_.PeakPendingTaskCount());
+
+        return requestId;
     }
 
     std::uint64_t FileOperationService::Start(HWND targetWindow,
@@ -807,6 +982,18 @@ namespace hyperbrowse::services
             {
                 update->failedCount = update->requestedCount;
                 update->message = L"The file operation failed unexpectedly.";
+            }
+
+            if (!sharedState->shutdown.load(std::memory_order_acquire)
+                && (type == FileOperationType::Copy
+                    || type == FileOperationType::Move
+                    || type == FileOperationType::Rename))
+            {
+                update->createdPathStates = CaptureFileOperationPathStates(update->createdPaths);
+                if (type == FileOperationType::Copy)
+                {
+                    update->succeededSourcePathStates = CaptureFileOperationPathStates(update->succeededSourcePaths);
+                }
             }
             PostUpdate(targetWindow, std::move(update), &sharedState->shutdown);
         });

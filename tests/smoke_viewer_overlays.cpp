@@ -286,6 +286,16 @@ namespace hyperbrowse::tests::smoke
                         ViewerWindow::MeasureOverlaySizes(viewport, dpi, text), MulDiv(16, dpi, 96), MulDiv(10, dpi, 96)),
                         viewport, MulDiv(16, dpi, 96));
                 }
+            const auto metadataIndex = static_cast<std::size_t>(OverlayPane::FullMetadata);
+            const SIZE shorterViewport{1280, 600};
+            const SIZE tallerViewport{1280, 900};
+            const LONG shorterMetadataHeight =
+                ViewerWindow::MeasureOverlaySizes(shorterViewport, 96, InfoOverlayTextSize::Small)[metadataIndex].cy;
+            const LONG tallerMetadataHeight =
+                ViewerWindow::MeasureOverlaySizes(tallerViewport, 96, InfoOverlayTextSize::Small)[metadataIndex].cy;
+            Expect(tallerMetadataHeight > shorterMetadataHeight
+                && tallerMetadataHeight <= tallerViewport.cy - 32,
+                "Metadata pane did not grow with the available viewport height");
         }
 
         void RunTextBounds()

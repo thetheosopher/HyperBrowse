@@ -3,14 +3,18 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "services/ImageMetadataService.h"
 #include "services/UserMetadataStore.h"
+#include "services/XmpSidecar.h"
 
 namespace hyperbrowse::tests
 {
@@ -203,11 +207,12 @@ namespace hyperbrowse::tests
                 services::UserMetadataStore store(directory.Root().wstring());
                 store.SetRating({unicodePath, escapedPath}, 5);
                 store.SetTags({unicodePath}, L"café; 日本; 😀; slash\\tag");
+                store.SetPicked({unicodePath}, true);
                 FlushStore(&store, "Unicode metadata did not save");
             }
 
             const std::string bytes = ReadBytes(directory.Root() / L"user-metadata.tsv");
-            Expect(bytes.starts_with("# HyperBrowse user metadata v2; encoding=utf-8\n"),
+            Expect(bytes.starts_with("# HyperBrowse user metadata v3; encoding=utf-8\n"),
                    "Metadata did not use the versioned UTF-8 schema");
             Expect(bytes.find("caf\xC3\xA9") != std::string::npos,
                    "Metadata did not contain UTF-8 accented text");
@@ -219,8 +224,9 @@ namespace hyperbrowse::tests
                            && unicodeEntry.tags.find(L"café") != std::wstring::npos
                            && unicodeEntry.tags.find(L"日本") != std::wstring::npos
                            && unicodeEntry.tags.find(L"😀") != std::wstring::npos
-                           && unicodeEntry.tags.find(L"slash\\tag") != std::wstring::npos,
-                       "Unicode ratings or tags did not survive restart");
+                           && unicodeEntry.tags.find(L"slash\\tag") != std::wstring::npos
+                           && unicodeEntry.picked,
+                       "Unicode ratings, tags, or Pick state did not survive restart");
                 Expect(reopened.EntryForPath(escapedPath).rating == 5,
                        "Escaped path characters did not survive restart");
             }
@@ -242,7 +248,7 @@ namespace hyperbrowse::tests
                 FlushStore(&legacy, "Migrated legacy metadata did not save");
             }
             Expect(ReadBytes(legacyDirectory.Root() / L"user-metadata.tsv").starts_with(
-                       "# HyperBrowse user metadata v2; encoding=utf-8\n"),
+                       "# HyperBrowse user metadata v3; encoding=utf-8\n"),
                    "A legacy metadata update did not publish the versioned schema");
         }
 
@@ -308,6 +314,67 @@ namespace hyperbrowse::tests
                        && store.EntryForPath(L"C:\\rehash\\renamed.jpg").rating == 3,
                    "Metadata rename failed at a map-growth boundary");
             FlushStore(&store, "Remapped metadata did not save");
+        }
+
+        void RunBulkFilePathRemappingScenario()
+        {
+            constexpr std::size_t kFileCount = 256;
+            TempMetadataDirectory directory(L"bulk-file-remapping");
+            services::UserMetadataStore store(directory.Root().wstring());
+            const fs::path sourceFolder = directory.Root() / L"bulk-source";
+            const fs::path destinationFolder = directory.Root() / L"bulk-destination";
+            fs::create_directories(sourceFolder);
+            fs::create_directories(destinationFolder);
+
+            std::vector<std::wstring> sourcePaths;
+            std::vector<std::wstring> createdPaths;
+            sourcePaths.reserve(kFileCount);
+            createdPaths.reserve(kFileCount);
+            for (std::size_t index = 0; index < kFileCount; ++index)
+            {
+                const std::wstring fileName = L"item-" + std::to_wstring(index) + L".jpg";
+                const fs::path sourcePath = sourceFolder / fileName;
+                const fs::path createdPath = destinationFolder / fileName;
+                WriteBytes(sourcePath, "source");
+                sourcePaths.push_back(sourcePath.wstring());
+                createdPaths.push_back(createdPath.wstring());
+            }
+
+            const std::vector<std::wstring> taggedSourcePaths(sourcePaths.begin(), sourcePaths.end() - 1);
+            store.SetRating(taggedSourcePaths, 4);
+            store.SetTags(taggedSourcePaths, L"bulk");
+            WriteBytes(createdPaths.back(), "stale destination");
+            store.SetRating({createdPaths.back()}, 2);
+
+            fs::remove(createdPaths.back());
+            for (std::size_t index = 0; index < kFileCount; ++index)
+            {
+                fs::rename(sourcePaths[index], createdPaths[index]);
+            }
+
+            const std::vector<services::FileOperationPathState> createdPathStates =
+                services::CaptureFileOperationPathStates(createdPaths);
+            Expect(createdPathStates.size() == kFileCount
+                       && std::all_of(createdPathStates.begin(), createdPathStates.end(), [](const auto& pathState)
+                       {
+                           return pathState.valid;
+                       }),
+                   "Bulk file move fixture did not produce destination identities");
+            store.ApplyFileOperationUpdate(
+                services::FileOperationType::Move,
+                sourcePaths,
+                createdPaths,
+                createdPathStates);
+
+            const services::UserMetadataEntry movedEntry = store.EntryForPath(createdPaths.front());
+            const services::UserMetadataEntry staleEntry = store.EntryForPath(createdPaths.back());
+            Expect(movedEntry.rating == 4
+                       && movedEntry.tags == L"bulk"
+                       && store.EntryForPath(sourcePaths.front()).rating == 0,
+                   "Bulk file move did not transfer per-file metadata to the new paths");
+            Expect(staleEntry.rating == 0 && staleEntry.tags.empty(),
+                   "Bulk file move retained stale metadata from a destination without source metadata");
+            FlushStore(&store, "Bulk file metadata remapping did not save");
         }
 
         void RunSaveFailureAndRetryScenario()
@@ -491,10 +558,468 @@ namespace hyperbrowse::tests
         }
     }
 
+    void RunXmpSidecarCodecScenario()
+    {
+        TempMetadataDirectory directory(L"xmp-sidecar");
+        const fs::path rawPath = directory.Root() / L"DSC_1234.NEF";
+        const fs::path sidecarPath = directory.Root() / L"DSC_1234.xmp";
+        WriteBytes(rawPath, "not a decoded RAW image");
+        WriteBytes(
+            sidecarPath,
+            R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <r:Description r:about=""
+      xmlns:ad="http://ns.adobe.com/xap/1.0/"
+      xmlns:d="http://purl.org/dc/elements/1.1/"
+      xmlns:custom="urn:hyperbrowse:test"
+      ad:Rating="0"
+      ad:Label="Blue">
+      <d:subject><r:Bag><r:li>Mountains</r:li><r:li>blue hour</r:li></r:Bag></d:subject>
+      <d:title><r:Alt><r:li xml:lang="x-default">Night scene</r:li><r:li xml:lang="fr">Nuit</r:li></r:Alt></d:title>
+      <d:description><r:Alt><r:li xml:lang="x-default"></r:li></r:Alt></d:description>
+      <d:creator><r:Seq><r:li>Photographer</r:li></r:Seq></d:creator>
+      <d:rights><r:Alt><r:li xml:lang="x-default">Copyright 2026</r:li></r:Alt></d:rights>
+      <custom:Marker>KeepMe</custom:Marker>
+    </r:Description>
+  </r:RDF>
+</x:xmpmeta>)xml");
+
+        Expect(services::IsXmpSidecarSupportedImagePath(rawPath.wstring()),
+               "NEF files were not recognized for XMP sidecars");
+        Expect(services::XmpSidecarPathForImage(rawPath.wstring()) == sidecarPath.wstring(),
+               "The sidecar path did not use the sibling basename.xmp convention");
+        Expect(services::ReadXmpSidecarForImagePath((directory.Root() / L"missing.NRW").wstring()).status
+                   == services::XmpSidecarReadStatus::NotFound,
+               "A missing sidecar did not produce the not-found status");
+        Expect(services::ReadXmpSidecarForImagePath((directory.Root() / L"image.jpg").wstring()).status
+                   == services::XmpSidecarReadStatus::NotApplicable,
+               "Non-NEF/NRW images were treated as sidecar-backed");
+
+        const services::XmpSidecarReadResult parsed =
+            services::ReadXmpSidecarForImagePath(rawPath.wstring());
+        Expect(parsed.status == services::XmpSidecarReadStatus::Loaded
+                   && parsed.metadata.rating == 0
+                   && parsed.metadata.label == L"Blue"
+                   && parsed.metadata.keywords == std::vector<std::wstring>{L"Mountains", L"blue hour"}
+                   && parsed.metadata.title == L"Night scene"
+                   && parsed.metadata.description == L""
+                   && parsed.metadata.creator == L"Photographer"
+                   && parsed.metadata.copyright == L"Copyright 2026",
+               "The XMP codec did not read namespace-qualified fields and explicit empty/zero values");
+
+        browser::BrowserItem item{};
+        item.filePath = rawPath.wstring();
+        const std::shared_ptr<const services::ImageMetadata> merged =
+            services::ExtractImageMetadata(item);
+        Expect(merged
+                   && merged->xmpSidecarChecked
+                   && merged->xmpSidecarPresent
+                   && merged->xmpSidecar.rating == 0
+                   && merged->title == L"Night scene"
+                   && merged->author == L"Photographer"
+                   && merged->keywords == L"Mountains; blue hour"
+                   && merged->comment.empty()
+                   && merged->copyright == L"Copyright 2026"
+                   && merged->hasXmp,
+               "The metadata pipeline did not merge XMP sidecar values into image metadata");
+
+        services::XmpSidecarUpdate update;
+        update.rating.update = true;
+        update.rating.value = 5;
+        update.keywords.update = true;
+        update.keywords.value = std::vector<std::wstring>{L"New, keyword", L"日本"};
+        std::wstring errorMessage;
+        const bool updateSucceeded =
+            services::UpdateXmpSidecarForImagePath(rawPath.wstring(), update, &errorMessage);
+        std::string readableError;
+        for (const wchar_t character : errorMessage)
+        {
+            readableError.push_back(character >= 0x20 && character <= 0x7e
+                ? static_cast<char>(character)
+                : '?');
+        }
+        Expect(updateSucceeded,
+               "The XMP writer failed to update an existing sidecar: " + readableError);
+
+        const services::XmpSidecarReadResult roundTrip =
+            services::ReadXmpSidecarForImagePath(rawPath.wstring());
+        Expect(roundTrip.status == services::XmpSidecarReadStatus::Loaded
+                   && roundTrip.metadata.rating == 5
+                   && roundTrip.metadata.keywords == update.keywords.value
+                   && roundTrip.metadata.label == L"Blue"
+                   && roundTrip.metadata.title == L"Night scene"
+                   && roundTrip.metadata.description == L""
+                   && ReadBytes(sidecarPath).find("KeepMe") != std::string::npos,
+               "The XMP writer lost unrelated known or unknown sidecar properties");
+
+        const fs::path rejectedRawPath = directory.Root() / L"Rejected.NRW";
+        WriteBytes(rejectedRawPath, "not a decoded RAW image");
+        services::XmpSidecarUpdate rejectUpdate;
+        rejectUpdate.rating.update = true;
+        rejectUpdate.rating.value = -1;
+        rejectUpdate.title.update = true;
+        rejectUpdate.title.value = L"";
+        Expect(services::UpdateXmpSidecarForImagePath(rejectedRawPath.wstring(), rejectUpdate, &errorMessage),
+               "The XMP writer could not create a sidecar for a new NRW image");
+        const services::XmpSidecarReadResult created =
+            services::ReadXmpSidecarForImagePath(rejectedRawPath.wstring());
+        Expect(created.status == services::XmpSidecarReadStatus::Loaded
+                   && created.metadata.rating == -1
+                   && created.metadata.title == L"",
+               "The XMP writer did not preserve reject and explicit-empty values");
+
+        const fs::path malformedRawPath = directory.Root() / L"Malformed.NEF";
+        const fs::path malformedSidecarPath = directory.Root() / L"Malformed.xmp";
+        WriteBytes(malformedRawPath, "not a decoded RAW image");
+        const std::string malformedXml = "<x:xmpmeta><";
+        WriteBytes(malformedSidecarPath, malformedXml);
+        services::XmpSidecarUpdate malformedUpdate;
+        malformedUpdate.label.update = true;
+        malformedUpdate.label.value = L"Red";
+        Expect(!services::UpdateXmpSidecarForImagePath(
+                   malformedRawPath.wstring(), malformedUpdate, &errorMessage)
+                   && !errorMessage.empty()
+                   && ReadBytes(malformedSidecarPath) == malformedXml,
+               "A malformed sidecar was overwritten instead of being reported and preserved");
+
+        const fs::path missingRawPath = directory.Root() / L"Missing.NEF";
+        services::XmpSidecarUpdate missingUpdate;
+        missingUpdate.rating.update = true;
+        missingUpdate.rating.value = 3;
+        errorMessage.clear();
+        Expect(!services::UpdateXmpSidecarForImagePath(
+                   missingRawPath.wstring(), missingUpdate, &errorMessage)
+                   && !errorMessage.empty()
+                   && !fs::exists(services::XmpSidecarPathForImage(missingRawPath.wstring())),
+               "The XMP writer created a sidecar without a source RAW image");
+
+        const fs::path dtdRawPath = directory.Root() / L"Dtd.NEF";
+        WriteBytes(dtdRawPath, "not a decoded RAW image");
+        WriteBytes(
+            directory.Root() / L"Dtd.xmp",
+            R"xml(<!DOCTYPE x:xmpmeta [<!ENTITY unsafe "resolved">]>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"/>)xml");
+        Expect(services::ReadXmpSidecarForImagePath(dtdRawPath.wstring()).status
+                   == services::XmpSidecarReadStatus::Failed,
+               "The XMP parser accepted a DTD despite external entity resolution being disabled");
+
+        std::atomic_uint32_t extractionCount{0};
+        services::ImageMetadataService metadataService(
+            1,
+            4,
+            util::ResourceProfile::Conservative,
+            [&](const browser::BrowserItem&, std::wstring*)
+            {
+                extractionCount.fetch_add(1, std::memory_order_relaxed);
+                return std::make_shared<const services::ImageMetadata>();
+            });
+        const browser::BrowserItem cacheItem = item;
+        metadataService.Schedule(1, services::MetadataWorkItem{0, cacheItem, 0});
+        const ULONGLONG firstDeadline = GetTickCount64() + 5000;
+        while (metadataService.CacheEntryCount() == 0 && GetTickCount64() < firstDeadline)
+        {
+            Sleep(1);
+        }
+        Expect(metadataService.CacheEntryCount() == 1
+                   && metadataService.FindCachedMetadata(cacheItem) != nullptr,
+               "The metadata cache did not retain the first extraction");
+        metadataService.InvalidateFilePaths({sidecarPath.wstring()});
+        Expect(metadataService.CacheEntryCount() == 0,
+               "Changing an XMP sidecar did not invalidate its NEF metadata cache entry");
+        metadataService.Schedule(1, services::MetadataWorkItem{0, cacheItem, 0});
+        const ULONGLONG secondDeadline = GetTickCount64() + 5000;
+        while (extractionCount.load(std::memory_order_relaxed) < 2
+               && GetTickCount64() < secondDeadline)
+        {
+            Sleep(1);
+        }
+        Expect(extractionCount.load(std::memory_order_relaxed) == 2,
+               "The metadata cache did not re-extract after XMP sidecar invalidation");
+    }
+
+    void RunXmpUserMetadataScenario()
+    {
+        TempMetadataDirectory directory(L"xmp-user-metadata");
+        const fs::path overrideJpegPath = directory.Root() / L"Override.jpg";
+        const fs::path fallbackJpegPath = directory.Root() / L"Fallback.jpg";
+        const fs::path overrideRawPath = directory.Root() / L"Override.NEF";
+        const fs::path fallbackRawPath = directory.Root() / L"Fallback.NEF";
+        const fs::path metadataPath = directory.Root() / L"user-metadata.tsv";
+
+        {
+            services::UserMetadataStore seed(directory.Root().wstring());
+            seed.SetRating({overrideJpegPath.wstring()}, 4);
+            seed.SetTags({overrideJpegPath.wstring()}, L"app-tag");
+            seed.SetRating({fallbackJpegPath.wstring()}, 3);
+            seed.SetTags({fallbackJpegPath.wstring()}, L"fallback-tag");
+            FlushStore(&seed, "XMP precedence fixture metadata did not save");
+        }
+
+        std::string seededMetadata = ReadBytes(metadataPath);
+        for (const auto& [sourceLeaf, rawLeaf] : {
+                 std::pair<std::string_view, std::string_view>{"override.jpg", "override.nef"},
+                 std::pair<std::string_view, std::string_view>{"fallback.jpg", "fallback.nef"}})
+        {
+            const std::size_t position = seededMetadata.find(sourceLeaf);
+            Expect(position != std::string::npos, "Could not locate a seeded app-metadata path");
+            seededMetadata.replace(position, sourceLeaf.size(), rawLeaf);
+        }
+        WriteBytes(metadataPath, seededMetadata);
+        WriteBytes(overrideRawPath, "RAW fixture");
+        WriteBytes(fallbackRawPath, "RAW fixture");
+
+        const fs::path overrideSidecarPath =
+            services::XmpSidecarPathForImage(overrideRawPath.wstring());
+        const fs::path fallbackSidecarPath =
+            services::XmpSidecarPathForImage(fallbackRawPath.wstring());
+        WriteBytes(
+            overrideSidecarPath,
+            R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <r:Description r:about=""
+      xmlns:ad="http://ns.adobe.com/xap/1.0/"
+      xmlns:d="http://purl.org/dc/elements/1.1/"
+      ad:Rating="0" ad:Label="Blue">
+      <d:subject><r:Bag/></d:subject>
+    </r:Description>
+  </r:RDF>
+</x:xmpmeta>)xml");
+        WriteBytes(
+            fallbackSidecarPath,
+            R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <r:Description r:about=""
+      xmlns:ad="http://ns.adobe.com/xap/1.0/"
+      ad:Label="Green"/>
+  </r:RDF>
+</x:xmpmeta>)xml");
+
+        {
+            services::UserMetadataStore store(directory.Root().wstring());
+            const services::UserMetadataEntry initialOverride =
+                store.EntryForPath(overrideRawPath.wstring());
+            Expect(initialOverride.rating == 4 && initialOverride.tags == L"app-tag",
+                   "App metadata was unavailable before its asynchronous sidecar read completed");
+
+            services::UserMetadataEntry overrideEntry;
+            services::UserMetadataEntry fallbackEntry;
+            const ULONGLONG deadline = GetTickCount64() + 5000;
+            do
+            {
+                overrideEntry = store.EntryForPath(overrideRawPath.wstring());
+                fallbackEntry = store.EntryForPath(fallbackRawPath.wstring());
+                if (overrideEntry.rating == 0
+                    && overrideEntry.tags.empty()
+                    && overrideEntry.colorLabel == L"Blue"
+                    && fallbackEntry.rating == 3
+                    && fallbackEntry.tags == L"fallback-tag"
+                    && fallbackEntry.colorLabel == L"Green")
+                {
+                    break;
+                }
+                Sleep(5);
+            } while (GetTickCount64() < deadline);
+            Expect(overrideEntry.rating == 0
+                       && overrideEntry.tags.empty()
+                       && overrideEntry.colorLabel == L"Blue"
+                       && fallbackEntry.rating == 3
+                       && fallbackEntry.tags == L"fallback-tag"
+                       && fallbackEntry.colorLabel == L"Green",
+                   "Sidecar zero/empty values did not override app metadata or omitted fields did not fall back");
+
+            services::XmpSidecarUpdate descriptiveUpdate;
+            descriptiveUpdate.label.update = true;
+            descriptiveUpdate.label.value = L"Purple";
+            descriptiveUpdate.title.update = true;
+            descriptiveUpdate.title.value = L"";
+            descriptiveUpdate.description.update = true;
+            descriptiveUpdate.description.value = L"Night scene";
+            descriptiveUpdate.creator.update = true;
+            descriptiveUpdate.creator.value = L"Photographer";
+            descriptiveUpdate.copyright.update = true;
+            descriptiveUpdate.copyright.value = L"Copyright 2026";
+            store.SetXmpSidecarFields({overrideRawPath.wstring()}, descriptiveUpdate);
+            std::wstring xmpError;
+            Expect(store.FlushXmpSidecarWork(kSaveTimeout, &xmpError),
+                   "Asynchronous XMP field editing failed");
+            const services::XmpSidecarReadResult edited =
+                services::ReadXmpSidecarForImagePath(overrideRawPath.wstring());
+            Expect(edited.status == services::XmpSidecarReadStatus::Loaded
+                       && edited.metadata.label == L"Purple"
+                       && edited.metadata.title == L""
+                       && edited.metadata.description == L"Night scene"
+                       && edited.metadata.creator == L"Photographer"
+                       && edited.metadata.copyright == L"Copyright 2026",
+                   "Asynchronous XMP field editing lost color-label or descriptive metadata");
+
+            store.BackfillXmpSidecars({overrideRawPath.wstring(), fallbackRawPath.wstring()});
+            Expect(store.FlushXmpSidecarWork(kSaveTimeout, &xmpError),
+                   "XMP backfill failed");
+            const services::XmpSidecarReadResult preserved =
+                services::ReadXmpSidecarForImagePath(overrideRawPath.wstring());
+            const services::XmpSidecarReadResult backfilled =
+                services::ReadXmpSidecarForImagePath(fallbackRawPath.wstring());
+            Expect(preserved.metadata.rating == 0
+                       && preserved.metadata.keywords == std::vector<std::wstring>{}
+                       && backfilled.metadata.rating == 3
+                       && backfilled.metadata.keywords == std::vector<std::wstring>{L"fallback-tag"}
+                       && backfilled.metadata.label == L"Green",
+                   "XMP backfill overwrote present values or failed to fill missing app metadata");
+
+            store.SetRating({overrideRawPath.wstring()}, -1);
+            store.SetTags({overrideRawPath.wstring()}, L"new-tag; another-tag");
+            const std::string sidecarBeforePick = ReadBytes(fallbackSidecarPath);
+            store.SetPicked({fallbackRawPath.wstring()}, true);
+            FlushStore(&store, "XMP-backed ratings, tags, or local Pick state did not save");
+            const services::XmpSidecarReadResult updated =
+                services::ReadXmpSidecarForImagePath(overrideRawPath.wstring());
+            Expect(updated.metadata.rating == -1,
+                   "SetRating did not write the reject rating to XMP");
+            Expect(updated.metadata.keywords == std::vector<std::wstring>{L"another-tag", L"new-tag"},
+                   "SetTags did not write normalized keywords to XMP");
+            Expect(ReadBytes(fallbackSidecarPath) == sidecarBeforePick,
+                   "The local-only Pick changed an XMP sidecar");
+        }
+
+        {
+            services::UserMetadataStore reopened(directory.Root().wstring());
+            const services::UserMetadataEntry picked =
+                reopened.EntryForPath(fallbackRawPath.wstring());
+            Expect(picked.picked && picked.rating == 3 && picked.tags == L"fallback-tag",
+                   "Pick did not persist locally across store restart");
+        }
+
+        Expect(!browser::IsSupportedImageExtension(L".xmp"),
+               "XMP sidecars were counted as supported browser images");
+    }
+
+    void RunXmpSidecarWriteFailureScenario()
+    {
+        TempMetadataDirectory directory(L"xmp-write-failure");
+        const fs::path rawPath = directory.Root() / L"Malformed.NEF";
+        const fs::path sidecarPath = directory.Root() / L"Malformed.xmp";
+        const std::string malformedXml = "<x:xmpmeta><";
+        WriteBytes(rawPath, "RAW fixture");
+        WriteBytes(sidecarPath, malformedXml);
+
+        services::UserMetadataStore store(directory.Root().wstring());
+        services::XmpSidecarUpdate update;
+        update.label.update = true;
+        update.label.value = L"Red";
+        store.SetXmpSidecarFields({rawPath.wstring()}, update);
+        std::wstring errorMessage;
+        Expect(!store.FlushXmpSidecarWork(kSaveTimeout, &errorMessage)
+                   && !errorMessage.empty()
+                   && ReadBytes(sidecarPath) == malformedXml,
+               "A failed asynchronous XMP write was not surfaced or it damaged the malformed sidecar");
+    }
+
+    void RunXmpSidecarFileOperationScenario()
+    {
+        TempMetadataDirectory directory(L"xmp-file-operations");
+        services::UserMetadataStore store(directory.Root().wstring());
+        const fs::path sourceRawPath = directory.Root() / L"Source.NEF";
+        const fs::path copiedRawPath = directory.Root() / L"Copied.NEF";
+        const fs::path conflictRawPath = directory.Root() / L"Conflict.NEF";
+        const fs::path movedSourceRawPath = directory.Root() / L"MoveSource.NRW";
+        const fs::path movedRawPath = directory.Root() / L"Moved.NRW";
+        const fs::path renamedSourceRawPath = directory.Root() / L"RenameSource.NEF";
+        const fs::path renamedRawPath = directory.Root() / L"Renamed.NEF";
+        const fs::path deletedRawPath = directory.Root() / L"Deleted.NRW";
+        const std::string sourceSidecarBytes = "<xmp>source</xmp>";
+
+        WriteBytes(sourceRawPath, "RAW fixture");
+        WriteBytes(services::XmpSidecarPathForImage(sourceRawPath.wstring()), sourceSidecarBytes);
+        WriteBytes(copiedRawPath, "RAW fixture");
+        store.ApplyFileOperationUpdate(
+            services::FileOperationType::Copy,
+            {sourceRawPath.wstring()},
+            {copiedRawPath.wstring()},
+            services::CaptureFileOperationPathStates({copiedRawPath.wstring()}));
+        std::wstring xmpError;
+        Expect(store.FlushXmpSidecarWork(kSaveTimeout, &xmpError)
+                   && ReadBytes(services::XmpSidecarPathForImage(copiedRawPath.wstring())) == sourceSidecarBytes
+                   && fs::exists(services::XmpSidecarPathForImage(sourceRawPath.wstring())),
+               "Copying a RAW image did not copy its XMP sidecar while retaining the source");
+
+        WriteBytes(conflictRawPath, "RAW fixture");
+        const fs::path conflictSidecarPath =
+            services::XmpSidecarPathForImage(conflictRawPath.wstring());
+        const std::string preservedSidecarBytes = "<xmp>preserve destination</xmp>";
+        WriteBytes(conflictSidecarPath, preservedSidecarBytes);
+        store.ApplyFileOperationUpdate(
+            services::FileOperationType::Copy,
+            {sourceRawPath.wstring()},
+            {conflictRawPath.wstring()},
+            services::CaptureFileOperationPathStates({conflictRawPath.wstring()}),
+            services::FileConflictPolicy::PromptShell);
+        Expect(!store.FlushXmpSidecarWork(kSaveTimeout, &xmpError)
+                   && !xmpError.empty()
+                   && ReadBytes(conflictSidecarPath) == preservedSidecarBytes,
+               "A sidecar conflict overwrote the destination without an explicit overwrite policy");
+
+        store.ApplyFileOperationUpdate(
+            services::FileOperationType::Copy,
+            {sourceRawPath.wstring()},
+            {conflictRawPath.wstring()},
+            services::CaptureFileOperationPathStates({conflictRawPath.wstring()}),
+            services::FileConflictPolicy::OverwriteExisting);
+        Expect(store.FlushXmpSidecarWork(kSaveTimeout, &xmpError)
+                   && ReadBytes(conflictSidecarPath) == sourceSidecarBytes,
+               "An explicit overwrite policy did not replace the destination sidecar");
+
+        WriteBytes(movedSourceRawPath, "RAW fixture");
+        WriteBytes(services::XmpSidecarPathForImage(movedSourceRawPath.wstring()), sourceSidecarBytes);
+        fs::rename(movedSourceRawPath, movedRawPath);
+        store.ApplyFileOperationUpdate(
+            services::FileOperationType::Move,
+            {movedSourceRawPath.wstring()},
+            {movedRawPath.wstring()},
+            services::CaptureFileOperationPathStates({movedRawPath.wstring()}));
+        Expect(store.FlushXmpSidecarWork(kSaveTimeout, &xmpError)
+                   && !fs::exists(services::XmpSidecarPathForImage(movedSourceRawPath.wstring()))
+                   && ReadBytes(services::XmpSidecarPathForImage(movedRawPath.wstring())) == sourceSidecarBytes,
+               "Moving a RAW image did not move its XMP sidecar");
+
+        WriteBytes(renamedSourceRawPath, "RAW fixture");
+        WriteBytes(services::XmpSidecarPathForImage(renamedSourceRawPath.wstring()), sourceSidecarBytes);
+        fs::rename(renamedSourceRawPath, renamedRawPath);
+        store.ApplyFileOperationUpdate(
+            services::FileOperationType::Rename,
+            {renamedSourceRawPath.wstring()},
+            {renamedRawPath.wstring()},
+            services::CaptureFileOperationPathStates({renamedRawPath.wstring()}));
+        Expect(store.FlushXmpSidecarWork(kSaveTimeout, &xmpError)
+                   && !fs::exists(services::XmpSidecarPathForImage(renamedSourceRawPath.wstring()))
+                   && ReadBytes(services::XmpSidecarPathForImage(renamedRawPath.wstring())) == sourceSidecarBytes,
+               "Renaming a RAW image did not rename its XMP sidecar");
+
+        WriteBytes(deletedRawPath, "RAW fixture");
+        const fs::path deletedSidecarPath =
+            services::XmpSidecarPathForImage(deletedRawPath.wstring());
+        WriteBytes(deletedSidecarPath, sourceSidecarBytes);
+        fs::remove(deletedRawPath);
+        store.ApplyFileOperationUpdate(
+            services::FileOperationType::DeletePermanent,
+            {deletedRawPath.wstring()},
+            {});
+        Expect(store.FlushXmpSidecarWork(kSaveTimeout, &xmpError)
+                   && !fs::exists(deletedSidecarPath),
+               "Deleting a RAW image did not delete its XMP sidecar");
+    }
+
     void RunUserMetadataScenarios()
     {
+        RunXmpSidecarCodecScenario();
+        RunXmpUserMetadataScenario();
+        RunXmpSidecarWriteFailureScenario();
+        RunXmpSidecarFileOperationScenario();
         RunUnicodeAndMigrationScenario();
         RunPathRemappingScenario();
+        RunBulkFilePathRemappingScenario();
         RunSaveFailureAndRetryScenario();
         RunIndependentProcessScenario();
     }

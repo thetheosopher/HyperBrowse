@@ -12,6 +12,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -67,6 +68,7 @@ namespace hyperbrowse::services
     enum class FileConflictPolicy : int;
     enum class FileOperationType : int;
     struct FileConflictPlan;
+    struct FileOperationConflictPlanUpdate;
     struct FileOperationUpdate;
     struct ImageCommandUpdate;
     struct ImageMetadata;
@@ -129,6 +131,14 @@ namespace hyperbrowse::ui
 
     private:
         struct FileOperationCompletionContext;
+        struct PendingFileOperationConflictPlan
+        {
+            std::uint64_t requestId{};
+            services::FileOperationType type{};
+            std::vector<std::wstring> sourcePaths;
+            std::wstring destinationFolder;
+            bool quickSend{};
+        };
         using FolderTreeNodeData = FolderTreeController::NodeData;
 
         static constexpr const wchar_t* kWindowClassName = L"HyperBrowseMainWindow";
@@ -431,7 +441,11 @@ namespace hyperbrowse::ui
         void StartBatchRenameSelection();
         void StartCompareSelected();
         void SetSelectionRating(int rating);
+        void SetSelectionColorLabel(int labelIndex);
         void EditSelectionTags();
+        void ToggleSelectionPick();
+        void EditSelectionXmpMetadata();
+        void BackfillSelectionXmp();
         void StartCopySelection();
         void StartMoveSelection();
         void StartMoveSelectionToNewChildFolder();
@@ -558,6 +572,7 @@ namespace hyperbrowse::ui
         LRESULT OnBatchConvertMessage(LPARAM lParam);
         LRESULT OnImageCommandMessage(LPARAM lParam);
         LRESULT OnFileOperationMessage(LPARAM lParam);
+        LRESULT OnFileOperationConflictPlanMessage(LPARAM lParam);
         LRESULT OnFileOperationProgressMessage(LPARAM lParam);
         LRESULT OnDetailsPanelThumbnailMessage(LPARAM lParam);
         LRESULT OnViewerZoomMessage(WPARAM wParam, LPARAM lParam);
@@ -577,7 +592,10 @@ namespace hyperbrowse::ui
         void ToggleRecursiveBrowsing();
         void ToggleShowSubfoldersInBrowser();
         void ToggleCurrentFolderFavoriteDestination();
-        int CommonSelectionRating() const;
+        int CommonSelectionRating(bool requestXmpReads = true) const;
+        std::optional<std::wstring> CommonSelectionColorLabel() const;
+        std::optional<bool> CommonSelectionPicked() const;
+        bool SelectedPathsSupportXmpSidecars() const;
         void ApplyThumbnailDisplaySettings();
         void SetThemeMode(ThemeMode themeMode);
         bool IsFavoriteDestination(std::wstring_view folderPath) const;
@@ -878,6 +896,7 @@ namespace hyperbrowse::ui
         std::uint64_t activeBatchConvertRequestId_{};
         std::uint64_t activeImageCommandRequestId_{};
         std::uint64_t activeFileOperationRequestId_{};
+        std::optional<PendingFileOperationConflictPlan> pendingFileOperationConflictPlan_;
         HWND foregroundWindowAtFileOperationStart_{};
         HWND focusWindowAtFileOperationStart_{};
         bool batchConvertActive_{};

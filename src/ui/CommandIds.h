@@ -80,6 +80,16 @@ namespace hyperbrowse::ui::command_ids
     inline constexpr UINT ID_FILE_SET_RATING_4 = 1084;
     inline constexpr UINT ID_FILE_SET_RATING_5 = 1085;
     inline constexpr UINT ID_FILE_EDIT_TAGS = 1086;
+    inline constexpr UINT ID_FILE_SET_RATING_REJECT = 1470;
+    inline constexpr UINT ID_FILE_SET_COLOR_LABEL_CLEAR = 1471;
+    inline constexpr UINT ID_FILE_SET_COLOR_LABEL_RED = 1472;
+    inline constexpr UINT ID_FILE_SET_COLOR_LABEL_YELLOW = 1473;
+    inline constexpr UINT ID_FILE_SET_COLOR_LABEL_GREEN = 1474;
+    inline constexpr UINT ID_FILE_SET_COLOR_LABEL_BLUE = 1475;
+    inline constexpr UINT ID_FILE_SET_COLOR_LABEL_PURPLE = 1476;
+    inline constexpr UINT ID_FILE_TOGGLE_PICK = 1477;
+    inline constexpr UINT ID_FILE_EDIT_XMP_METADATA = 1478;
+    inline constexpr UINT ID_FILE_BACKFILL_XMP = 1479;
     inline constexpr UINT ID_FILE_OPEN_RECENT_FOLDER_BASE = 1030;
     inline constexpr UINT ID_FILE_OPEN_RECENT_FOLDER_LAST = 1037;
     inline constexpr UINT ID_FILE_COPY_SELECTION_BROWSE = 1040;

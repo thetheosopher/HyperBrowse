@@ -43,7 +43,8 @@ namespace hyperbrowse::ui
             return Invoke(handlers_.onViewerOverlayTextSize, commandId);
         }
 
-        if (commandId >= ID_FILE_SET_RATING_0 && commandId <= ID_FILE_SET_RATING_5)
+        if ((commandId >= ID_FILE_SET_RATING_0 && commandId <= ID_FILE_SET_RATING_5)
+            || commandId == ID_FILE_SET_RATING_REJECT)
         {
             return Invoke(handlers_.onRating, commandId);
         }

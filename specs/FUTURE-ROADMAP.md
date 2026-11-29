@@ -641,6 +641,14 @@ to anchor the active plan above.
 
 ## Appendix B — Completed UI and Verification Evidence
 
+- **NEF/NRW XMP sidecars:** implemented on the current branch (not yet
+  published). Sibling sidecars support asynchronous read/write, rating and
+  keyword precedence over app-local values, descriptive-field precedence over
+  embedded metadata, ratings including Reject, color labels, local-only Pick
+  state, backfill, and matching file operations. Focused Debug coverage passed for
+  `HyperBrowseUserMetadataSmoke`, `HyperBrowseSavedSearchSmoke`,
+  `HyperBrowseRuntimePolicySmoke`, and `HyperBrowseCompareSessionPolicySmoke`;
+  the full Debug CTest suite passed 40/40.
 - **B2 N-Up Compare:** shipped in 2.5.0 with two-to-four tiles, captured
   candidate cycling, synchronized or independent zoom/pan, and focused-tile
   rating/tag actions through the existing metadata store. Focused viewer smoke

@@ -8,15 +8,15 @@ namespace hyperbrowse::ui
     {
         if (ratings.empty())
         {
-            return -1;
+            return -2;
         }
 
-        const int commonRating = std::clamp(ratings.front(), 0, 5);
+        const int commonRating = std::clamp(ratings.front(), -1, 5);
         for (const int rating : ratings.subspan(1))
         {
-            if (std::clamp(rating, 0, 5) != commonRating)
+            if (std::clamp(rating, -1, 5) != commonRating)
             {
-                return -1;
+                return -2;
             }
         }
 
