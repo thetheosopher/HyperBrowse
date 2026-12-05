@@ -609,6 +609,37 @@ namespace
         return hyperbrowse::util::EqualsIgnoreCaseOrdinal(std::wstring_view(item.filePath).substr(extensionOffset + 1), L"png");
     }
 
+    bool IsPngTextMetadataQueryPath(std::wstring_view path)
+    {
+        const std::size_t separator = path.find_last_of(L'/');
+        if (separator == std::wstring_view::npos)
+        {
+            return false;
+        }
+
+        const std::wstring_view blockName = path.substr(separator + 1);
+        constexpr std::wstring_view kTextChunkName = L"tEXt";
+        if (blockName == kTextChunkName)
+        {
+            return true;
+        }
+
+        if (blockName.size() <= kTextChunkName.size() + 2
+            || blockName.front() != L'['
+            || blockName[blockName.size() - kTextChunkName.size() - 1] != L']'
+            || blockName.substr(blockName.size() - kTextChunkName.size()) != kTextChunkName)
+        {
+            return false;
+        }
+
+        const std::wstring_view index = blockName.substr(1, blockName.size() - kTextChunkName.size() - 2);
+        return !index.empty()
+            && std::all_of(index.begin(), index.end(), [](wchar_t character)
+            {
+                return iswdigit(character) != 0;
+            });
+    }
+
     bool IsSwarmUiCarrierMetadataKey(std::wstring_view key)
     {
         return hyperbrowse::util::EqualsIgnoreCaseOrdinal(key, L"parameters")
@@ -1002,16 +1033,49 @@ SwarmValueDone:
             return;
         }
 
-        for (std::wstring_view key : kKnownPngTextMetadataKeys)
+        std::vector<std::wstring> textMetadataPaths;
+        ComPtr<IEnumString> metadataPathEnumerator;
+        if (SUCCEEDED(metadataReader->GetEnumerator(metadataPathEnumerator.GetAddressOf())) && metadataPathEnumerator)
         {
-            std::wstring query = L"/tEXt/{str=";
-            query.append(key);
-            query.append(L"}");
-
-            const std::wstring value = QueryMetadataText(metadataReader.Get(), query);
-            if (!value.empty())
+            while (true)
             {
-                ExtractCustomPngTextProperty(std::wstring(key), value, metadata);
+                LPOLESTR path = nullptr;
+                ULONG fetched = 0;
+                const HRESULT nextResult = metadataPathEnumerator->Next(1, &path, &fetched);
+                if (FAILED(nextResult) || fetched != 1 || !path)
+                {
+                    CoTaskMemFree(path);
+                    break;
+                }
+
+                std::wstring pathValue(path);
+                CoTaskMemFree(path);
+                if (IsPngTextMetadataQueryPath(pathValue))
+                {
+                    textMetadataPaths.push_back(std::move(pathValue));
+                }
+            }
+        }
+
+        if (textMetadataPaths.empty())
+        {
+            textMetadataPaths.emplace_back(L"/tEXt");
+        }
+
+        for (const std::wstring& textMetadataPath : textMetadataPaths)
+        {
+            for (std::wstring_view key : kKnownPngTextMetadataKeys)
+            {
+                std::wstring query = textMetadataPath;
+                query.append(L"/{str=");
+                query.append(key);
+                query.append(L"}");
+
+                const std::wstring value = QueryMetadataText(metadataReader.Get(), query);
+                if (!value.empty())
+                {
+                    ExtractCustomPngTextProperty(std::wstring(key), value, metadata);
+                }
             }
         }
     }

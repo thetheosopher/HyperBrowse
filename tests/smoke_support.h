@@ -17,17 +17,21 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "browser/BrowserModel.h"
 #include "browser/BrowserPane.h"
@@ -1112,6 +1116,115 @@ namespace hyperbrowse::tests::smoke
         CheckHResult(frame->WriteSource(bitmap.Get(), nullptr), "Failed to write the test image pixels");
         CheckHResult(frame->Commit(), "Failed to commit the test image frame");
         CheckHResult(encoder->Commit(), "Failed to commit the test image encoder");
+    }
+
+    inline void AppendPngBigEndian32(std::vector<std::uint8_t>& bytes, std::uint32_t value)
+    {
+        bytes.push_back(static_cast<std::uint8_t>((value >> 24) & 0xffu));
+        bytes.push_back(static_cast<std::uint8_t>((value >> 16) & 0xffu));
+        bytes.push_back(static_cast<std::uint8_t>((value >> 8) & 0xffu));
+        bytes.push_back(static_cast<std::uint8_t>(value & 0xffu));
+    }
+
+    inline std::uint32_t ReadPngBigEndian32(const std::vector<std::uint8_t>& bytes, std::size_t offset)
+    {
+        return (static_cast<std::uint32_t>(bytes[offset]) << 24)
+            | (static_cast<std::uint32_t>(bytes[offset + 1]) << 16)
+            | (static_cast<std::uint32_t>(bytes[offset + 2]) << 8)
+            | static_cast<std::uint32_t>(bytes[offset + 3]);
+    }
+
+    inline std::uint32_t ComputePngCrc32(std::span<const std::uint8_t> bytes)
+    {
+        std::uint32_t crc = 0xffffffffu;
+        for (std::uint8_t byte : bytes)
+        {
+            crc ^= byte;
+            for (int bit = 0; bit < 8; ++bit)
+            {
+                crc = (crc & 1u) != 0u ? (crc >> 1) ^ 0xedb88320u : crc >> 1;
+            }
+        }
+
+        return crc ^ 0xffffffffu;
+    }
+
+    inline void WritePngWithTextChunks(
+        const fs::path& path,
+        UINT width,
+        UINT height,
+        std::span<const std::pair<std::string_view, std::string_view>> textEntries)
+    {
+        WriteTestImage(path, TestImageFormat::Png, width, height);
+
+        std::ifstream input(path, std::ios::binary | std::ios::ate);
+        Expect(input.is_open(), "Failed to reopen the test PNG for adding text chunks");
+        const std::streamoff fileSize = input.tellg();
+        Expect(fileSize >= 8, "The test PNG is too small to contain a signature");
+        std::vector<std::uint8_t> pngBytes(static_cast<std::size_t>(fileSize));
+        input.seekg(0, std::ios::beg);
+        input.read(reinterpret_cast<char*>(pngBytes.data()), static_cast<std::streamsize>(pngBytes.size()));
+        Expect(input.gcount() == static_cast<std::streamsize>(pngBytes.size()), "Failed to read the test PNG");
+
+        constexpr std::array<std::uint8_t, 8> kPngSignature{
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a};
+        Expect(std::equal(kPngSignature.begin(), kPngSignature.end(), pngBytes.begin()),
+               "The test image encoder did not produce a PNG");
+
+        std::size_t endChunkOffset = 8;
+        bool foundEndChunk = false;
+        while (endChunkOffset + 12 <= pngBytes.size())
+        {
+            const std::uint32_t dataLength = ReadPngBigEndian32(pngBytes, endChunkOffset);
+            if (static_cast<std::size_t>(dataLength) > pngBytes.size() - endChunkOffset - 12)
+            {
+                break;
+            }
+
+            const std::size_t chunkTypeOffset = endChunkOffset + 4;
+            if (pngBytes[chunkTypeOffset] == 'I'
+                && pngBytes[chunkTypeOffset + 1] == 'E'
+                && pngBytes[chunkTypeOffset + 2] == 'N'
+                && pngBytes[chunkTypeOffset + 3] == 'D')
+            {
+                foundEndChunk = true;
+                break;
+            }
+
+            endChunkOffset += static_cast<std::size_t>(dataLength) + 12;
+        }
+        Expect(foundEndChunk, "The test PNG is missing its IEND chunk");
+
+        for (const auto& [key, text] : textEntries)
+        {
+            Expect(!key.empty() && key.size() <= 79 && key.find('\0') == std::string_view::npos,
+                   "The test PNG tEXt keyword is invalid");
+            const std::size_t dataLength = key.size() + 1 + text.size();
+            Expect(dataLength <= std::numeric_limits<std::uint32_t>::max(),
+                   "The test PNG tEXt entry is too large");
+
+            std::vector<std::uint8_t> chunk;
+            chunk.reserve(dataLength + 12);
+            AppendPngBigEndian32(chunk, static_cast<std::uint32_t>(dataLength));
+            chunk.insert(chunk.end(), {'t', 'E', 'X', 't'});
+            for (char character : key)
+            {
+                chunk.push_back(static_cast<std::uint8_t>(character));
+            }
+            chunk.push_back(0);
+            for (char character : text)
+            {
+                chunk.push_back(static_cast<std::uint8_t>(character));
+            }
+            AppendPngBigEndian32(chunk, ComputePngCrc32(std::span<const std::uint8_t>(chunk).subspan(4)));
+            pngBytes.insert(pngBytes.begin() + static_cast<std::ptrdiff_t>(endChunkOffset), chunk.begin(), chunk.end());
+            endChunkOffset += chunk.size();
+        }
+
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        Expect(output.is_open(), "Failed to reopen the test PNG for writing text chunks");
+        output.write(reinterpret_cast<const char*>(pngBytes.data()), static_cast<std::streamsize>(pngBytes.size()));
+        Expect(output.good(), "Failed to write the test PNG text chunks");
     }
 
     inline std::uint16_t ReadJpegOrientation(const fs::path& path)

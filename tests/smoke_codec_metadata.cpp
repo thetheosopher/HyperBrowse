@@ -366,6 +366,9 @@ namespace hyperbrowse::tests::smoke
             return match != metadata->properties.end() ? &(*match) : nullptr;
         };
 
+        Expect(findProperty(L"PNG.Text.parameters") != nullptr,
+               "PNG tEXt metadata was not surfaced from the metadata query reader");
+
         const auto* prompt = findProperty(L"SwarmUI.prompt");
         Expect(prompt != nullptr
                    && prompt->value == L"cinematic portrait, volumetric lighting, sharp focus",
@@ -388,6 +391,105 @@ namespace hyperbrowse::tests::smoke
          Expect(hyperbrowse::services::ExtractImagePrompt(*metadata)
                  == L"cinematic portrait, volumetric lighting, sharp focus",
              "Image prompt extraction returned more than the positive prompt");
+
+        const fs::path indexedPngPath = root.Root() / L"swarm-ui-indexed.png";
+        const std::string indexedParameters =
+            R"({"sui_image_params":{"prompt":"indexed SwarmUI prompt","model":"swarm-model-xl","images":["image"],"seed":12345,"steps":30,"cfgscale":7,"width":96,"height":48,"negativeprompt":"","swarm_version":"0.9.1.1"},"sui_extra_data":{"seed":12345}})";
+        const std::array<std::pair<std::string_view, std::string_view>, 4> indexedPngTextEntries{{
+            {"Title", "multiple text chunk fixture"},
+            {"Author", "HyperBrowse smoke test"},
+            {"Comment", "indexed PNG tEXt regression"},
+            {"parameters", indexedParameters},
+        }};
+        WritePngWithTextChunks(indexedPngPath, 96, 48, indexedPngTextEntries);
+        ComPtr<IWICImagingFactory> indexedFactory;
+        CheckHResult(CoCreateInstance(CLSID_WICImagingFactory,
+                                      nullptr,
+                                      CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(&indexedFactory)),
+                     "Failed to create a WIC imaging factory for indexed PNG metadata verification");
+        ComPtr<IWICBitmapDecoder> indexedDecoder;
+        CheckHResult(indexedFactory->CreateDecoderFromFilename(indexedPngPath.c_str(),
+                                                               nullptr,
+                                                               GENERIC_READ,
+                                                               WICDecodeMetadataCacheOnLoad,
+                                                               &indexedDecoder),
+                     "Failed to decode the indexed PNG metadata fixture");
+        ComPtr<IWICBitmapFrameDecode> indexedFrame;
+        CheckHResult(indexedDecoder->GetFrame(0, &indexedFrame), "Failed to read the indexed PNG metadata frame");
+        ComPtr<IWICMetadataQueryReader> indexedMetadataReader;
+        CheckHResult(indexedFrame->GetMetadataQueryReader(&indexedMetadataReader),
+                     "Failed to acquire the indexed PNG metadata reader");
+        ComPtr<IEnumString> indexedMetadataPaths;
+        CheckHResult(indexedMetadataReader->GetEnumerator(&indexedMetadataPaths),
+                     "Failed to enumerate the indexed PNG metadata paths");
+        bool parametersAreIndexed = false;
+        std::wstring indexedMetadataPathSummary;
+        while (!parametersAreIndexed)
+        {
+            LPOLESTR path = nullptr;
+            ULONG fetched = 0;
+            const HRESULT nextResult = indexedMetadataPaths->Next(1, &path, &fetched);
+            if (FAILED(nextResult) || fetched != 1 || !path)
+            {
+                CoTaskMemFree(path);
+                break;
+            }
+
+            const std::wstring_view pathView(path);
+            if (!indexedMetadataPathSummary.empty())
+            {
+                indexedMetadataPathSummary.append(L", ");
+            }
+            indexedMetadataPathSummary.append(pathView);
+            if (pathView.starts_with(L"/[") && pathView.ends_with(L"]tEXt"))
+            {
+                std::wstring query(pathView);
+                query.append(L"/{str=parameters}");
+                PROPVARIANT value;
+                PropVariantInit(&value);
+                parametersAreIndexed = SUCCEEDED(indexedMetadataReader->GetMetadataByName(query.c_str(), &value));
+                PropVariantClear(&value);
+            }
+
+            CoTaskMemFree(path);
+        }
+        Expect(parametersAreIndexed,
+               "The PNG fixture did not place parameters in an indexed tEXt chunk; metadata paths: "
+                   + Utf8FromWide(indexedMetadataPathSummary));
+        const hyperbrowse::browser::BrowserItem indexedItem = hyperbrowse::browser::BuildBrowserItemFromPath(indexedPngPath);
+        std::wstring indexedErrorMessage;
+        const auto indexedMetadata = hyperbrowse::services::ExtractImageMetadata(indexedItem, &indexedErrorMessage);
+        Expect(indexedMetadata != nullptr,
+               std::string("Indexed SwarmUI PNG metadata extraction returned null: ")
+                   + Utf8FromWide(indexedErrorMessage));
+        const std::wstring indexedParametersWide(indexedParameters.begin(), indexedParameters.end());
+        const auto indexedParametersProperty = std::find_if(indexedMetadata->properties.begin(),
+                                                             indexedMetadata->properties.end(),
+                                                             [](const hyperbrowse::services::MetadataPropertyEntry& property)
+                                                             {
+                                                                 return property.canonicalName == L"PNG.Text.parameters";
+                                                             });
+        Expect(indexedParametersProperty != indexedMetadata->properties.end()
+                   && indexedParametersProperty->value == indexedParametersWide,
+               "PNG parameters metadata was not extracted from an indexed tEXt chunk");
+        const std::wstring indexedPrompt = L"indexed SwarmUI prompt";
+        const auto indexedPromptProperty = std::find_if(indexedMetadata->properties.begin(),
+                                                        indexedMetadata->properties.end(),
+                                                        [](const hyperbrowse::services::MetadataPropertyEntry& property)
+                                                        {
+                                                            return property.canonicalName == L"SwarmUI.prompt";
+                                                        });
+        Expect(indexedPromptProperty != indexedMetadata->properties.end()
+                   && indexedPromptProperty->value == indexedPrompt
+                   && hyperbrowse::services::ExtractImagePrompt(*indexedMetadata) == indexedPrompt,
+               "The prompt in an indexed SwarmUI tEXt chunk was not extracted");
+        Expect(hyperbrowse::services::FormatImageInfoExpanded(*indexedMetadata).find(L"Prompt: " + indexedPrompt)
+                   != std::wstring::npos,
+               "Expanded viewer metadata omitted a prompt from an indexed tEXt chunk");
+        Expect(hyperbrowse::services::FormatImageMetadataReport(indexedItem, *indexedMetadata)
+                   .find(L"Prompt: " + indexedPrompt) != std::wstring::npos,
+               "The browser details report omitted a prompt from an indexed tEXt chunk");
 
          hyperbrowse::services::ImageMetadata jsonMetadata;
          jsonMetadata.properties.push_back({
