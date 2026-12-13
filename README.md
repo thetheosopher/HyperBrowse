@@ -1,6 +1,6 @@
 # HyperBrowse
 
-![Version](https://img.shields.io/badge/Version-2.8.0-2EA043)
+![Version](https://img.shields.io/badge/Version-2.8.1-2EA043)
 ![Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
 ![CMake](https://img.shields.io/badge/CMake-3.23%2B-064F8C)
@@ -44,6 +44,19 @@ The reproducible screenshot image set is documented in
 - Portable and installer packaging outputs, plus smoke-tested release packaging targets.
 - A Windows CI workflow defines Debug/Release, CTest, benchmark, and release-package validation; it is currently manually disabled. Local release checks are documented in [docs/testing.md](docs/testing.md).
 - An offline HTML user guide available from Help > User Guide or by pressing F1.
+
+## What's New In 2.8.1
+
+This maintenance release adds XMP sidecar metadata and improves file-operation
+and image-metadata reliability.
+
+- NEF/NRW XMP sidecars support ratings (including Reject), tags/keywords,
+  color labels, and descriptive fields; Pick remains local to HyperBrowse.
+- Main and viewer windows surface file-operation progress and status more
+  clearly, with improved conflict planning and folder-watch updates.
+- Improved folder-tree selection highlighting, paired RAW/JPEG handling, and
+  persistent thumbnail-cache scheduling.
+- Fixed PNG text metadata extraction for indexed-color images.
 
 ## What's New In 2.8.0
 
@@ -411,13 +424,13 @@ The release packaging path builds the release binaries, runs the smoke executabl
 Create the portable layout after building:
 
 ```powershell
-cmake --install build --config Release --component Portable --prefix build/dist/HyperBrowse-2.8.0-portable
+cmake --install build --config Release --component Portable --prefix build/dist/HyperBrowse-2.8.1-portable
 ```
 
 Create the installer-friendly staging layout:
 
 ```powershell
-cmake --install build --config Release --component Runtime --prefix build/dist/HyperBrowse-2.8.0-installer-layout
+cmake --install build --config Release --component Runtime --prefix build/dist/HyperBrowse-2.8.1-installer-layout
 ```
 
 Create the full release artifact set, including a zipped portable package and an Inno Setup 6 installer:
@@ -487,16 +500,25 @@ For the current backlog in detail, start with [specs/FUTURE-ROADMAP.md](specs/FU
 
 ## Version
 
-Current release: **2.8.0**. The build version is defined by the top-level
+Current release: **2.8.1**. The build version is defined by the top-level
 `project(HyperBrowse VERSION ...)` call in [CMakeLists.txt](CMakeLists.txt) and
 flows into the generated build metadata, Windows version resource, About
 dialog, and release artifact names (for example
-`HyperBrowse-2.8.0-portable-win64.zip` and
-`HyperBrowse-2.8.0-installer.exe`).
+`HyperBrowse-2.8.1-portable-win64.zip` and
+`HyperBrowse-2.8.1-installer.exe`).
 
 Release **2.0.0** expanded HyperBrowse from a fast image browser into a more complete, resilient desktop workflow while preserving asynchronous browsing and viewing. It added richer shell integration, safer file operations, single-instance launch forwarding, persistent state and cache improvements, and reproducible Windows release validation.
 
 ## Version History
+
+### 2.8.1
+
+- Added NEF/NRW XMP sidecar metadata for ratings, labels, keywords, and
+  descriptive fields; Pick remains local to HyperBrowse.
+- Improved file-operation feedback, conflict planning, folder watching,
+  folder-tree selection, paired RAW/JPEG handling, and thumbnail-cache
+  scheduling.
+- Fixed PNG text metadata extraction for indexed-color images.
 
 ### 2.8.0
 
@@ -679,7 +701,7 @@ Known limits: GIF and TIFF browsing displays the first frame or page; JPEG orien
 
 ## Next Features
 
-The prioritized backlog and implementation status for work after 2.7.1 are
+The prioritized backlog and implementation status for work after 2.8.1 are
 maintained in the [HyperBrowse roadmap](specs/FUTURE-ROADMAP.md). This README
 does not duplicate that queue; roadmap entries do not imply inclusion in a
 release.
