@@ -565,6 +565,59 @@ namespace hyperbrowse::tests::smoke
         state->folderTreeEnumerationResult = FolderTreeEnumerationResult{};
     }
 
+    enum class RawHdrPilotFixture { D500, D7000, PentaxK5, Canon7D, CanonR6, SonyA7S3, AdobeD500 };
+
+    struct RawHdrFixtureInfo
+    {
+        const char* label;
+        const wchar_t* directoryVariable;
+        const wchar_t* original;
+        const wchar_t* rotated;
+        const wchar_t* fallback;
+        int width;
+        int height;
+    };
+
+    inline RawHdrFixtureInfo GetRawHdrFixtureInfo(RawHdrPilotFixture camera)
+    {
+        switch (camera)
+        {
+        case RawHdrPilotFixture::D500:
+            return {"D500", nullptr, nullptr, nullptr, nullptr, 5600, 3728};
+        case RawHdrPilotFixture::D7000:
+            return {"D7000", L"HYPERBROWSE_D7000_HDR_FIXTURES", L"Nikon-D7000-14bit-lossless.NEF",
+                    L"Nikon-D7000-orientation6.NEF", L"Nikon-D7000-14bit-lossy.NEF", 4948, 3280};
+        case RawHdrPilotFixture::PentaxK5:
+            return {"Pentax K-5", L"HYPERBROWSE_PENTAX_K5_HDR_FIXTURES", L"Pentax-K-5.DNG",
+                    L"Pentax-K-5-orientation6.DNG", L"Pentax-K-5-II.DNG", 4928, 3264};
+        case RawHdrPilotFixture::Canon7D:
+            return {"Canon EOS 7D", L"HYPERBROWSE_CANON_7D_HDR_FIXTURES", L"Canon-7D-full.CR2",
+                    L"Canon-7D-full-orientation6.CR2", L"Canon-7D-mraw.CR2", 5202, 3464};
+        case RawHdrPilotFixture::CanonR6:
+            return {"Canon EOS R6", L"HYPERBROWSE_CANON_R6_HDR_FIXTURES", L"Canon-R6-full.CR3",
+                    L"Canon-R6-orientation6.CR3", L"Canon-R6-craw.CR3", 5496, 3670};
+        case RawHdrPilotFixture::SonyA7S3:
+            return {"Sony a7S III", L"HYPERBROWSE_SONY_A7S3_HDR_FIXTURES", L"Sony-a7SIII-uncompressed.ARW",
+                    L"Sony-a7SIII-orientation6.ARW", L"Sony-a7SIII-compressed.ARW", 4256, 2848};
+        case RawHdrPilotFixture::AdobeD500:
+            return {"Adobe D500 DNG", L"HYPERBROWSE_ADOBE_D500_HDR_FIXTURES", L"Nikon-D500-adobe.DNG",
+                    L"Nikon-D500-adobe-orientation6.DNG", L"Nikon-D500-public-no-preview.dng", 5600, 3728};
+        }
+        throw std::runtime_error("Unknown RAW HDR fixture");
+    }
+
+    inline fs::path RawHdrFixtureDirectory(const wchar_t* name)
+    {
+        Expect(name != nullptr, "The selected fixture has no qualification directory");
+        const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+        Expect(needed > 1, "Set " + Utf8FromWide(name) + " to the RAW HDR qualification directory");
+        std::wstring path(needed, L'\0');
+        const DWORD copied = GetEnvironmentVariableW(name, path.data(), needed);
+        Expect(copied > 0 && copied < needed, "Could not read " + Utf8FromWide(name));
+        path.resize(copied);
+        return fs::path(path);
+    }
+
     inline bool PumpMessagesUntil(const std::function<bool()>& predicate, DWORD timeoutMs)
     {
         const ULONGLONG deadline = GetTickCount64() + timeoutMs;

@@ -8,7 +8,7 @@ namespace
 {
     void PrintUsage()
     {
-        std::wcerr << L"Usage: HyperBrowseRawHelper --mode <thumbnail|full> --input <path> --output <path> [--width <pixels> --height <pixels>]\n";
+        std::wcerr << L"Usage: HyperBrowseRawHelper --mode <thumbnail|full|linear-rgb16> --input <path> --output <path> [--width <pixels> --height <pixels>]\n";
     }
 
     bool ParseInteger(std::wstring_view value, int* parsedValue)
@@ -69,6 +69,10 @@ int wmain(int argc, wchar_t* argv[])
             else if (modeValue == L"full")
             {
                 invocation.mode = hyperbrowse::decode::LibRawHelperMode::FullImage;
+            }
+            else if (modeValue == L"linear-rgb16" || modeValue == L"nikon-linear" || modeValue == L"d500-linear")
+            {
+                invocation.mode = hyperbrowse::decode::LibRawHelperMode::LinearRgb16;
             }
             else
             {

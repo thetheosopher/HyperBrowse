@@ -1,4 +1,6 @@
 #include "viewer/ViewerWindowInternal.h"
+#include "viewer/ViewerHdrProbe.h"
+#include "viewer/ViewerRawHdr.h"
 #include "ui/DetailsPanelHistogramPainter.h"
 
 namespace
@@ -21,8 +23,9 @@ namespace hyperbrowse::viewer
             return;
         }
 
+        if (hdrProbe_) hdrProbe_->Reset();
         ReleaseD2DResources();
-        EnsureD2DRenderTarget();
+        if (!hdrProbe_) EnsureD2DRenderTarget();
         RedrawWindow(hwnd_, nullptr, nullptr,
                      RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
     }
@@ -68,7 +71,7 @@ namespace hyperbrowse::viewer
         d2dBottomInfoFormat_.Reset();
         d2dMetadataFormat_.Reset();
 
-        if (!d2dRenderTarget_)
+        if (!d2dRenderTarget_ && !rawHdr_)
         {
             return;
         }
@@ -196,6 +199,64 @@ namespace hyperbrowse::viewer
         return placement.visibility == OverlayVisibility::Shown ? placement.rect : RECT{};
     }
 
+    bool ViewerWindow::PaintHdrFrame()
+    {
+        if (compareSessionActive_ || compareMode_ || slideshowActive_)
+        {
+            if (rawHdr_) rawHdr_->CancelPending();
+            hdrProbe_->Suspend();
+            return false;
+        }
+        if (!rawHdr_) return hdrProbe_->Paint(hwnd_);
+
+        hdrProbe_->RefreshOutput(hwnd_);
+        const auto frame = CurrentRawHdrFrame(hdrProbe_->CanPresent() && !transitionActive_);
+        if (!frame)
+        {
+            hdrProbe_->Suspend();
+            return false;
+        }
+
+        RECT client{};
+        if (!GetClientRect(hwnd_, &client)) return false;
+        const auto source = currentImage_;
+        const double scale = EffectiveScaleForClient(client);
+        const auto zoomPercent = std::max(1, static_cast<int>(std::lround(scale * 100.0)));
+        if (zoomPercent != currentZoomPercent_) NotifyZoomChanged(zoomPercent);
+        const float multiplier = static_cast<float>(scale / std::max(0.01, FitScaleForImage(*source, client)));
+        return hdrProbe_->Paint(hwnd_, frame, [&](ID2D1DeviceContext* context, ID2D1Image* photo, float whiteScale)
+        {
+            context->Clear(ToHdrSdrColor(BackgroundColor(darkTheme_), whiteScale));
+            if (!DrawImageEffect(context, photo, *source, client, 1.0f, multiplier,
+                                 static_cast<float>(panOffsetX_), static_cast<float>(panOffsetY_),
+                                 D2D1::SizeF(static_cast<float>(frame->width), static_cast<float>(frame->height))))
+                return false;
+
+            if (!infoOverlaysVisible_ && wraparoundMessage_.empty() && PendingActivityText(false).empty()) return true;
+            if (!d2dInfoFormat_) RebuildD2DTextFormats();
+            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fill, border, text;
+            if (FAILED(context->CreateSolidColorBrush(ToHdrSdrColor(PanelFillColor(darkTheme_), whiteScale), fill.GetAddressOf()))
+                || FAILED(context->CreateSolidColorBrush(ToHdrSdrColor(PanelBorderColor(darkTheme_), whiteScale), border.GetAddressOf()))
+                || FAILED(context->CreateSolidColorBrush(ToHdrSdrColor(TextColor(darkTheme_), whiteScale), text.GetAddressOf())))
+                return false;
+            const HdrOverlayContext overlays{*frame, fill.Get(), border.Get(), text.Get(), whiteScale};
+            const bool rotated = (rotationQuarterTurns_ % 2) != 0;
+            const auto width = static_cast<float>(client.right);
+            const auto height = static_cast<float>(client.bottom);
+            DrawInfoOverlays(context, width, height, rotated ? frame->height : frame->width, rotated ? frame->width : frame->height,
+                             zoomPercent, nullptr, compareDirection_, false, &overlays);
+            const std::wstring_view notification = wraparoundMessage_.empty() ? PendingActivityText(false) : wraparoundMessage_;
+            if (!notification.empty() && d2dInfoFormat_)
+            {
+                const auto bounds = D2D1::RectF(width * 0.1f, height * 0.87f, width * 0.9f, height * 0.94f);
+                context->FillRectangle(bounds, fill.Get());
+                context->DrawText(notification.data(), static_cast<UINT32>(notification.size()), d2dInfoFormat_.Get(),
+                                  bounds, text.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            return true;
+        });
+    }
+
     void ViewerWindow::DrawInfoOverlays(ID2D1RenderTarget* renderTarget,
                                         float,
                                         float,
@@ -204,7 +265,8 @@ namespace hyperbrowse::viewer
                                         int zoomPercent,
                                         const cache::CachedThumbnail*,
                                         CompareDirection,
-                                        bool topOnly) const
+                                        bool topOnly,
+                                        const HdrOverlayContext* hdr) const
     {
         if (!renderTarget || !infoOverlaysVisible_)
         {
@@ -213,6 +275,9 @@ namespace hyperbrowse::viewer
 
         const auto layout = CurrentOverlayLayout();
         const auto metrics = ViewerOverlayMetricsForWindow(hwnd_, infoOverlayTextSize_);
+        auto* panelFill = hdr ? hdr->fill : d2dPanelFillBrush_.Get();
+        auto* panelBorder = hdr ? hdr->border : d2dPanelBorderBrush_.Get();
+        auto* textBrush = hdr ? hdr->text : d2dTextBrush_.Get();
         for (std::size_t i = 0; i < kOverlayPaneCount; ++i)
         {
             const auto pane = static_cast<OverlayPane>(i);
@@ -220,18 +285,39 @@ namespace hyperbrowse::viewer
                 || (topOnly && pane != OverlayPane::FileInformation)) continue;
             const auto panel = render::ToD2DRect(layout[i].rect);
             const auto rounded = D2D1::RoundedRect(panel, 8, 8);
-            if (d2dPanelFillBrush_) renderTarget->FillRoundedRectangle(rounded, d2dPanelFillBrush_.Get());
-            if (d2dPanelBorderBrush_) renderTarget->DrawRoundedRectangle(rounded, d2dPanelBorderBrush_.Get());
+            if (panelFill) renderTarget->FillRoundedRectangle(rounded, panelFill);
+            if (panelBorder) renderTarget->DrawRoundedRectangle(rounded, panelBorder);
             const auto textRect = ViewerOverlayTextRect(layout[i].rect, metrics, pane);
-            auto text = OverlayPaneText(pane, rotatedWidth, rotatedHeight, zoomPercent);
             const auto drawText = [&](std::wstring_view value, IDWriteTextFormat* format, const D2D1_RECT_F& bounds)
             {
-                if (!format || !d2dTextBrush_) return;
+                if (!format || !textBrush) return;
                 format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                 format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 renderTarget->DrawText(value.data(), static_cast<UINT32>(value.size()), format, bounds,
-                    d2dTextBrush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    textBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             };
+            if (hdr && pane == OverlayPane::Histogram)
+            {
+                auto plot = textRect;
+                plot.top += metrics.topInfoHeight;
+                plot.bottom -= metrics.topInfoHeight;
+                const bool roomForPlot = plot.bottom > plot.top + 1.0f;
+                auto title = textRect;
+                if (roomForPlot) title.bottom = plot.top;
+                drawText(L"HDR RGB + luminance", d2dInfoFormat_.Get(), title);
+                if (roomForPlot && textBrush && panelBorder)
+                {
+                    constexpr float referenceWhitePosition = kRawHdrReferenceWhiteNits / kRawHdrReferencePeakNits;
+                    const auto& rgb = hdr->frame.rgbHistograms;
+                    ui::DetailsPanelHistogramPainter::PaintHdrD2D(*renderTarget, hdr->frame.luminanceHistogram,
+                        {rgb[0], rgb[1], rgb[2]}, plot, referenceWhitePosition, hdr->sdrWhiteScale, *textBrush, *panelBorder);
+                    static const std::wstring axis = L"0-" + std::to_wstring(static_cast<int>(kRawHdrReferencePeakNits))
+                        + L" nits  |  Reference white: " + std::to_wstring(static_cast<int>(kRawHdrReferenceWhiteNits));
+                    drawText(axis, d2dInfoFormat_.Get(), D2D1::RectF(textRect.left, plot.bottom, textRect.right, textRect.bottom));
+                }
+                continue;
+            }
+            const auto text = OverlayPaneText(pane, rotatedWidth, rotatedHeight, zoomPercent, hdr != nullptr);
             if (pane == OverlayPane::FileInformation || pane == OverlayPane::FullMetadata)
             {
                 const auto split = text.find(L'\n');
@@ -522,7 +608,8 @@ namespace hyperbrowse::viewer
                                        float opacity,
                                        float scaleMultiplier,
                                        float offsetX,
-                                       float offsetY) const
+                                       float offsetY,
+                                       D2D1_SIZE_F actualImageSize) const
     {
         if (!renderTarget || !imageSource || opacity <= 0.0f)
         {
@@ -545,6 +632,8 @@ namespace hyperbrowse::viewer
         const bool swapDimensions = (rotationQuarterTurns_ % 2) != 0;
         const int sourceWidth = image.SourceWidth();
         const int sourceHeight = image.SourceHeight();
+        const float actualWidth = actualImageSize.width > 0.0f ? actualImageSize.width : static_cast<float>(std::max(1, sourceWidth));
+        const float actualHeight = actualImageSize.height > 0.0f ? actualImageSize.height : static_cast<float>(std::max(1, sourceHeight));
         const int rotatedWidth = swapDimensions ? sourceHeight : sourceWidth;
         const int rotatedHeight = swapDimensions ? sourceWidth : sourceHeight;
         const float destW = static_cast<float>(std::max(1, static_cast<int>(std::lround(static_cast<double>(rotatedWidth) * scale))));
@@ -578,8 +667,8 @@ namespace hyperbrowse::viewer
 
         if (rotationQuarterTurns_ == 0)
         {
-            const float scaleX = destW / static_cast<float>(std::max(1, sourceWidth));
-            const float scaleY = destH / static_cast<float>(std::max(1, sourceHeight));
+            const float scaleX = destW / actualWidth;
+            const float scaleY = destH / actualHeight;
             const D2D1_POINT_2F drawOrigin = D2D1::Point2F(0.0f, 0.0f);
             deviceContext->SetTransform(previousTransform
                 * D2D1::Matrix3x2F::Scale(scaleX, scaleY, D2D1::Point2F(0.0f, 0.0f))
@@ -606,7 +695,9 @@ namespace hyperbrowse::viewer
         const D2D1_POINT_2F drawOrigin = D2D1::Point2F(0.0f, 0.0f);
 
         deviceContext->SetTransform(previousTransform
-            * D2D1::Matrix3x2F::Scale(static_cast<float>(scale), static_cast<float>(scale), D2D1::Point2F(0.0f, 0.0f))
+            * D2D1::Matrix3x2F::Scale(actualImageSize.width > 0.0f ? unrotW / actualWidth : static_cast<float>(scale),
+                                    actualImageSize.height > 0.0f ? unrotH / actualHeight : static_cast<float>(scale),
+                                    D2D1::Point2F(0.0f, 0.0f))
             * D2D1::Matrix3x2F::Translation(drawX, drawY)
             * D2D1::Matrix3x2F::Rotation(static_cast<float>(rotationQuarterTurns_) * 90.0f,
                                          D2D1::Point2F(centerX, centerY)));

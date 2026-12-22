@@ -344,6 +344,7 @@ namespace hyperbrowse::ui
         viewerWindow_->SetTransitionSettings(slideshowTransitionStyle_, slideshowTransitionDurationMs_);
         viewerWindow_->SetManualTransitionEnabled(useSlideshowTransition_);
         viewerWindow_->SetColorManagementEnabled(colorManagementEnabled_);
+        viewerWindow_->SetRawHdrEnabled(viewerRawHdrEnabled_);
         if (viewerWindow_->Open(hwnd_, std::move(items), selectedIndex, themeMode_ == ThemeMode::Dark, targetMonitor))
         {
             if (startSlideshow)
@@ -423,6 +424,7 @@ namespace hyperbrowse::ui
         viewer->SetTransitionSettings(slideshowTransitionStyle_, slideshowTransitionDurationMs_);
         viewer->SetManualTransitionEnabled(useSlideshowTransition_);
         viewer->SetColorManagementEnabled(colorManagementEnabled_);
+        viewer->SetRawHdrEnabled(viewerRawHdrEnabled_);
         viewer->SetDarkTheme(themeMode_ == ThemeMode::Dark);
         if (!viewer->Open(hwnd_, std::move(items), selectedIndex, themeMode_ == ThemeMode::Dark, targetMonitor))
         {

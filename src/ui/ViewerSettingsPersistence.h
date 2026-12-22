@@ -19,6 +19,7 @@ namespace hyperbrowse::ui
         bool invertKeyboardPanning{};
         viewer::EscapeKeyBehavior escapeKeyBehavior{viewer::EscapeKeyBehavior::ExitFullScreen};
         bool colorManagementEnabled{true};
+        bool rawHdrEnabled{};
     };
 
     class ViewerSettingsPersistence

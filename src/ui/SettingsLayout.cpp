@@ -283,6 +283,7 @@ namespace hyperbrowse::ui::dialog_detail
             addCheck(ConsolidatedSettingsControl::RawPairingEnabled, L"Treat paired RAW+JPEG files as one operation", y);
             addRadioPair(L"Paired viewer preference", ConsolidatedSettingsControl::RawPreferRaw, L"Prefer RAW",
                          ConsolidatedSettingsControl::RawPreferJpeg, L"Prefer JPEG", y);
+            addCheck(ConsolidatedSettingsControl::ViewerRawHdr, L"Enable RAW HDR", y);
             addCheck(ConsolidatedSettingsControl::SecondaryMonitor, L"Open viewers on a secondary monitor when available", y);
             addCheck(ConsolidatedSettingsControl::InfoOverlays, L"Show viewer detail overlays", y);
             addCheck(ConsolidatedSettingsControl::WindowedFullMetadata, L"Show full metadata in windowed mode", y);

@@ -33,6 +33,10 @@ namespace hyperbrowse::services
 
 namespace hyperbrowse::viewer
 {
+    class ViewerHdrProbe;
+    class ViewerRawHdr;
+    struct ViewerRawHdrFrame;
+
     enum class CompareDirection : int
     {
         Previous = -1,
@@ -181,6 +185,8 @@ namespace hyperbrowse::viewer
         void SetDarkTheme(bool enabled);
         void SetColorManagementEnabled(bool enabled);
         bool IsColorManagementEnabled() const;
+        void SetRawHdrEnabled(bool enabled);
+        bool IsRawHdrEnabled() const noexcept;
         void SetColorProfileProvider(services::DisplayColorService::ProfileProvider provider);
         services::DisplayColorService::Statistics DisplayColorStatistics() const;
         void RefreshColorProfile(bool force = false);
@@ -344,7 +350,7 @@ namespace hyperbrowse::viewer
         LRESULT HandleHistogramReadyMessage(LPARAM lParam);
         std::shared_ptr<const cache::CachedThumbnail> OverlayImage() const;
         int OverlayImageIndex() const noexcept;
-        std::wstring OverlayPaneText(OverlayPane pane, int width, int height, int zoom) const;
+        std::wstring OverlayPaneText(OverlayPane pane, int width, int height, int zoom, bool presentingRawHdr = false) const;
         void DrawOverlaysGdi(HDC dc) const;
         void AdvanceSlideshow();
         void ShowNavigationMessage(std::wstring message);
@@ -365,6 +371,16 @@ namespace hyperbrowse::viewer
         TransitionStyle ResolveActiveTransitionStyle() noexcept;
         void ResetViewState(bool preserveFitMode = false);
         RECT InfoOverlayTopPanelRect() const noexcept;
+        bool PaintHdrFrame();
+        std::shared_ptr<const ViewerRawHdrFrame> CurrentRawHdrFrame(bool canPresent);
+        struct HdrOverlayContext
+        {
+            const ViewerRawHdrFrame& frame;
+            ID2D1SolidColorBrush* fill{};
+            ID2D1SolidColorBrush* border{};
+            ID2D1SolidColorBrush* text{};
+            float sdrWhiteScale{1.0f};
+        };
         void DrawInfoOverlays(ID2D1RenderTarget* renderTarget,
                       float clientWidth,
                       float clientHeight,
@@ -373,7 +389,8 @@ namespace hyperbrowse::viewer
                       int zoomPercent,
                       const cache::CachedThumbnail* compareImage,
                       CompareDirection activeCompareDirection,
-                      bool topOnly) const;
+                      bool topOnly,
+                      const HdrOverlayContext* hdr = nullptr) const;
         void CalculatePanLimits(double& maxPanX, double& maxPanY) const;
         void ClampPanOffsets();
         bool CanPanHorizontally() const;
@@ -403,7 +420,8 @@ namespace hyperbrowse::viewer
                              float opacity,
                              float scaleMultiplier,
                              float offsetX,
-                             float offsetY) const;
+                             float offsetY,
+                             D2D1_SIZE_F actualImageSize = {}) const;
         void RequestRepaint() const;
                     void RequestInfoOverlayRepaint();
         void NotifyZoomChanged(int zoomPercent);
@@ -534,6 +552,9 @@ namespace hyperbrowse::viewer
         mutable RepaintMode repaintMode_{RepaintMode::Full};
         std::unique_ptr<hyperbrowse::util::BackgroundExecutor> backgroundExecutor_;
         std::unique_ptr<services::DisplayColorService> displayColors_;
+        std::unique_ptr<ViewerHdrProbe> hdrProbe_;
+        std::unique_ptr<ViewerRawHdr> rawHdr_;
+        const bool hdrChartRequested_;
 
         Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> d2dRenderTarget_;
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> d2dBackgroundBrush_;

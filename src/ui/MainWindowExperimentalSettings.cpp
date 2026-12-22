@@ -174,6 +174,7 @@ namespace
         case ConsolidatedSettingsControl::RawPairingEnabled: return L'R';
         case ConsolidatedSettingsControl::RawPreferRaw: return L'W';
         case ConsolidatedSettingsControl::RawPreferJpeg: return L'J';
+        case ConsolidatedSettingsControl::ViewerRawHdr: return L'H';
         case ConsolidatedSettingsControl::SecondaryMonitor: return L'M';
         case ConsolidatedSettingsControl::InfoOverlays: return L'D';
         case ConsolidatedSettingsControl::WindowedFullMetadata: return L'G';
@@ -646,6 +647,7 @@ namespace
         case ConsolidatedSettingsControl::RawPairingEnabled: return settings.rawJpegPairedOperationsEnabled;
         case ConsolidatedSettingsControl::RawPreferRaw: return settings.pairedRawJpegViewerPreference == hyperbrowse::browser::RawJpegDisplayPreference::Raw;
         case ConsolidatedSettingsControl::RawPreferJpeg: return settings.pairedRawJpegViewerPreference == hyperbrowse::browser::RawJpegDisplayPreference::Jpeg;
+        case ConsolidatedSettingsControl::ViewerRawHdr: return settings.viewerRawHdrEnabled && settings.libRawAvailable;
         case ConsolidatedSettingsControl::SecondaryMonitor: return settings.defaultViewerToSecondaryMonitor;
         case ConsolidatedSettingsControl::InfoOverlays: return settings.infoOverlaysVisible;
         case ConsolidatedSettingsControl::WindowedFullMetadata: return settings.windowedFullMetadataVisible;
@@ -756,6 +758,7 @@ namespace
             case ConsolidatedSettingsControl::TransitionEnabled: value = &settings.useSlideshowTransition; break;
             case ConsolidatedSettingsControl::InvertKeyboardPanning: value = &settings.invertKeyboardPanning; break;
             case ConsolidatedSettingsControl::RawPairingEnabled: value = &settings.rawJpegPairedOperationsEnabled; break;
+            case ConsolidatedSettingsControl::ViewerRawHdr: value = &settings.viewerRawHdrEnabled; break;
             case ConsolidatedSettingsControl::SecondaryMonitor: value = &settings.defaultViewerToSecondaryMonitor; break;
             case ConsolidatedSettingsControl::InfoOverlays: value = &settings.infoOverlaysVisible; break;
             case ConsolidatedSettingsControl::WindowedFullMetadata: value = &settings.windowedFullMetadataVisible; break;
@@ -845,6 +848,7 @@ namespace
         case ConsolidatedSettingsControl::NvJpeg:
             return state.settings->nvJpegAvailable;
         case ConsolidatedSettingsControl::LibRawOutOfProcess:
+        case ConsolidatedSettingsControl::ViewerRawHdr:
             return state.settings->libRawAvailable;
         case ConsolidatedSettingsControl::KeepInNotificationArea:
             return state.settings->singleInstanceEnabled;
@@ -896,6 +900,7 @@ namespace
                 ConsolidatedSettingsControl::RawPairingEnabled,
                 ConsolidatedSettingsControl::RawPreferRaw,
                 ConsolidatedSettingsControl::RawPreferJpeg,
+                ConsolidatedSettingsControl::ViewerRawHdr,
                 ConsolidatedSettingsControl::SecondaryMonitor,
                 ConsolidatedSettingsControl::InfoOverlays,
                 ConsolidatedSettingsControl::WindowedFullMetadata,
@@ -3032,6 +3037,7 @@ namespace hyperbrowse::ui
         case ConsolidatedSettingsControl::RawPairingEnabled: return L"Treat paired RAW and JPEG files as one operation";
         case ConsolidatedSettingsControl::RawPreferJpeg: return L"Prefer JPEG";
         case ConsolidatedSettingsControl::RawPreferRaw: return L"Prefer RAW";
+        case ConsolidatedSettingsControl::ViewerRawHdr: return L"Enable RAW HDR";
         case ConsolidatedSettingsControl::SecondaryMonitor: return L"Open viewers on a secondary monitor when available";
         case ConsolidatedSettingsControl::InfoOverlays: return L"Show viewer detail overlays";
         case ConsolidatedSettingsControl::OverlayTextSize: return L"Overlay text size";
@@ -3309,6 +3315,7 @@ namespace hyperbrowse::ui
         state.slideshowIntervalMs = NormalizeSlideshowDuration(slideshowIntervalMs_);
         state.slideshowTransitionDurationMs = NormalizeSlideshowTransitionDuration(slideshowTransitionDurationMs_);
         state.useSlideshowTransition = useSlideshowTransition_;
+        state.viewerRawHdrEnabled = viewerRawHdrEnabled_;
         state.compactThumbnailLayout = compactThumbnailLayout_;
         state.thumbnailDetailsVisible = thumbnailDetailsVisible_;
         state.detailsStripVisible = detailsStripVisible_;
@@ -3420,6 +3427,7 @@ namespace hyperbrowse::ui
             slideshowTransitionStyle_ = draft.slideshowTransitionStyle;
             slideshowTransitionDurationMs_ = NormalizeSlideshowTransitionDuration(draft.slideshowTransitionDurationMs);
             useSlideshowTransition_ = draft.useSlideshowTransition;
+            viewerRawHdrEnabled_ = draft.viewerRawHdrEnabled;
             viewerMouseWheelBehavior_ = draft.viewerMouseWheelBehavior;
             viewerEscapeKeyBehavior_ = draft.viewerEscapeKeyBehavior;
             invertKeyboardPanning_ = draft.invertKeyboardPanning;
@@ -3454,6 +3462,7 @@ namespace hyperbrowse::ui
             app::Application::SetSingleInstanceEnabled(draft.singleInstanceEnabled);
             app::Application::SetKeepInNotificationAreaEnabled(draft.keepInNotificationAreaEnabled);
             decode::SetNvJpegAccelerationEnabled(nvJpegEnabled_ && HasNvJpegCapability());
+            decode::SetLibRawOutOfProcessEnabled(libRawOutOfProcessEnabled_);
             ApplyTheme();
             if (thumbnailDisplayChanged)
             {
@@ -3480,6 +3489,10 @@ namespace hyperbrowse::ui
             }
             ApplyViewerMouseWheelSetting();
             ApplyViewerEscapeKeyBehavior();
+            for (auto* viewer : openViewerWindows)
+            {
+                viewer->SetRawHdrEnabled(viewerRawHdrEnabled_);
+            }
             if (slideshowTransitionChanged)
             {
                 ApplyViewerTransitionSettings();

@@ -1,5 +1,8 @@
 #include "smoke_support.h"
 #include "smoke_scenarios.h"
+#include "viewer/RawHdrToneCurve.h"
+#include "viewer/ViewerRawHdr.h"
+#include "decode/RawHelperProtocol.h"
 
 namespace hyperbrowse::tests::smoke
 {
@@ -542,6 +545,266 @@ namespace hyperbrowse::tests::smoke
              L"Negative prompt: low quality"});
          Expect(hyperbrowse::services::ExtractImagePrompt(negativeOnlyMetadata).empty(),
              "Negative prompt metadata was incorrectly exposed as the image prompt");
+    }
+
+    void RunD500LinearRawScenario(bool qualifyFixtures)
+    {
+        using namespace hyperbrowse::decode;
+        using hyperbrowse::viewer::RawHdrToneCurve;
+        constexpr double diffuseWhiteNits = 240.0;
+        constexpr double peakNits = 600.0;
+        const auto example = RawHdrToneCurve::Create(0.125, diffuseWhiteNits, peakNits);
+        Expect(example.has_value(), "Expected an HDR tone curve for a valid target");
+        Expect(!RawHdrToneCurve::Create(0.125, diffuseWhiteNits, diffuseWhiteNits),
+               "HDR tone curve accepted a target with no headroom");
+        Expect(example->MapToNits(0.0625) == 120.0 && example->MapToNits(0.125) == 240.0,
+               "The HDR shoulder changed levels at or below diffuse white");
+        const auto below = example->MapToNits(0.124875);
+        const auto above = example->MapToNits(0.125125);
+        Expect(std::abs((240.0 - below) - (above - 240.0)) < 0.001,
+               "The HDR shoulder slope should join the linear segment smoothly");
+        Expect(example->MapToNits(0.25) < example->MapToNits(0.5) && example->MapToNits(0.5) < peakNits,
+               "The HDR shoulder clipped or flattened distinct highlights");
+        Expect(hyperbrowse::viewer::ViewerRawHdrFitsBudget(kMaxLinearRawPixels, 3840ULL * 2160)
+                   && !hyperbrowse::viewer::ViewerRawHdrFitsBudget(kMaxLinearRawPixels, 10000ULL * 10000),
+               "The RAW HDR allocation guard did not distinguish 4K from an over-budget viewport");
+        Expect(hyperbrowse::viewer::ViewerRawHdrFitsBudget(5496ULL * 3670, 3840ULL * 2160, true)
+                   && !hyperbrowse::viewer::ViewerRawHdrFitsBudget(kMaxLinearRawPixels, 3840ULL * 2160, true),
+               "The highlight expansion budget must admit the R6 at 4K without promising expansion for every RAW frame");
+
+        TempFolder helperFiles(L"LinearRawHelper");
+        const auto payload = helperFiles.Root() / L"pixels.bin";
+        const LinearRawImage exampleImage{2, 1, {12, 340, 65535, 101, 2180, 55800}};
+        LinearRawImage received;
+        std::wstring payloadError;
+        Expect(WriteLinearRawHelperPayload(payload.wstring(), exampleImage, &payloadError)
+                   && ReadLinearRawHelperPayload(payload.wstring(), received, &payloadError)
+                   && received.width == 2 && received.height == 1
+                   && received.linearSrgbRgb16 == exampleImage.linearSrgbRgb16,
+               "The typed RAW helper response did not preserve linear RGB16");
+        RawHelperDecodedPixels legacy;
+        Expect(!ReadRawHelperPayload(payload.wstring(), &legacy, &payloadError),
+               "An SDR RAW helper reader must not accept typed HDR pixels as BGRA8");
+        fs::resize_file(payload, fs::file_size(payload) + 1);
+        Expect(!ReadLinearRawHelperPayload(payload.wstring(), received, &payloadError) && received.linearSrgbRgb16.empty(),
+               "The typed RAW helper reader accepted an invalid payload length");
+
+        const auto legacyNef = TestSourceDirectory() / L"fixtures" / L"raw" / L"RAW_NIKON_D1.NEF";
+        const auto legacyItem = hyperbrowse::browser::BuildBrowserItemFromPath(legacyNef);
+        std::wstring error;
+        if (!IsLibRawBuildEnabled())
+        {
+            Expect(!qualifyFixtures, "D500 fixture qualification requires LibRaw");
+            Expect(!DecodeLinearRaw(legacyItem, error) && error.find(L"does not include LibRaw") != std::wstring::npos,
+                   "The linear RAW path should report when LibRaw is unavailable");
+            return;
+        }
+
+        struct RestoreHelper
+        {
+            bool enabled = IsLibRawOutOfProcessEnabled();
+            ~RestoreHelper() { SetLibRawOutOfProcessEnabled(enabled); }
+        } restore;
+        SetLibRawOutOfProcessEnabled(false);
+        Expect(!DecodeLinearRaw(legacyItem, error) && error.find(L"14-bit lossless") != std::wstring::npos,
+               "The Nikon linear decode path accepted a legacy Nikon D1 NEF");
+#if defined(HYPERBROWSE_ENABLE_LIBRAW)
+        const LibRawHelperInvocation legacyAsLinear{LibRawHelperMode::LinearRgb16, legacyNef.wstring(), payload.wstring(), 0, 0};
+        Expect(!RunLibRawHelperInvocation(legacyAsLinear, &error) && error.find(L"14-bit lossless") != std::wstring::npos,
+               "The linear helper mode fell through to legacy BGRA decoding");
+#endif
+        if (!qualifyFixtures) return;
+
+        const auto readFixture = [&](const wchar_t* name)
+        {
+            const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+            Expect(needed > 1, "Set both D500 qualification fixture environment variables");
+            std::wstring path(needed, L'\0');
+            const DWORD copied = GetEnvironmentVariableW(name, path.data(), needed);
+            Expect(copied > 0 && copied < needed, "Could not read the D500 fixture path");
+            path.resize(copied);
+            auto image = DecodeLinearRaw(hyperbrowse::browser::BuildBrowserItemFromPath(fs::path(path)), error);
+            Expect(image.has_value(), "D500 linear RAW decode failed: " + Utf8FromWide(error));
+            Expect(image->width == 5600 && image->height == 3728 && image->linearSrgbRgb16.size() == 5600ULL * 3728 * 3,
+                   "Unexpected orientation, resolution, or layout for the qualification fixture");
+            return std::move(*image);
+        };
+        const auto luminance = [](const std::uint16_t* rgb)
+        {
+            return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 65535.0;
+        };
+        double sceneWhite{};
+        {
+            const auto image = readFixture(L"HYPERBROWSE_D500_HDR_HIGHLIGHTS");
+            const auto measureTile = [&](int column, int row, const auto& transform)
+            {
+                const int left = column * image.width / 16;
+                const int right = (column + 1) * image.width / 16;
+                const int top = row * image.height / 16;
+                const int bottom = (row + 1) * image.height / 16;
+                double sum = 0.0;
+                for (int y = top; y < bottom; ++y)
+                {
+                    for (int x = left; x < right; ++x)
+                    {
+                        const auto* rgb = image.linearSrgbRgb16.data() + (static_cast<std::size_t>(y) * image.width + x) * 3;
+                        Expect(std::max({rgb[0], rgb[1], rgb[2]}) < 65535, "A reference or highlight tile clipped");
+                        sum += transform(luminance(rgb));
+                    }
+                }
+                return sum / ((right - left) * (bottom - top));
+            };
+            const auto identity = [](double value) { return value; };
+            sceneWhite = measureTile(0, 7, identity);
+            const auto curve = RawHdrToneCurve::Create(sceneWhite, diffuseWhiteNits, peakNits);
+            Expect(curve.has_value(), "Could not establish the provisional diffuse-white reference");
+            const auto toNits = [&](double y) { return curve->MapToNits(y); };
+            const double lower = measureTile(4, 1, toNits);
+            const double higher = measureTile(3, 1, toNits);
+            Expect(sceneWhite > 0.12 && sceneWhite < 0.13 && lower > 300.0 && higher - lower > 50.0 && higher < peakNits,
+                   "The selected unclipped D500 regions did not retain the expected highlight separation");
+
+            std::size_t brightSamples = 0;
+            std::size_t magentaSamples = 0;
+            for (int y = 0; y < image.height / 16; ++y)
+            {
+                for (int x = image.width * 2 / 16; x < image.width * 3 / 16; ++x)
+                {
+                    const auto* rgb = image.linearSrgbRgb16.data() + (static_cast<std::size_t>(y) * image.width + x) * 3;
+                    const auto redBlueMin = (std::min)(rgb[0], rgb[2]);
+                    if (redBlueMin < 32768) continue;
+                    ++brightSamples;
+                    if ((redBlueMin - rgb[1]) / 65535.0 > 0.15 * luminance(rgb)) ++magentaSamples;
+                }
+            }
+            Expect(brightSamples > 10000 && magentaSamples * 100 < brightSamples,
+                   "The near-clipped D500 highlights became magenta or lost their brightness");
+            std::cout << "D500 diffuse tile relative Y: " << sceneWhite << "; highlight relative Y: "
+                      << measureTile(4, 1, identity) << ", " << measureTile(3, 1, identity)
+                      << "; mapped highlight means: " << lower << ", " << higher
+                      << " nits; magenta highlight samples: " << magentaSamples << '/' << brightSamples << '\n';
+        }
+        const auto control = readFixture(L"HYPERBROWSE_D500_HDR_CONTROL");
+        const auto curve = RawHdrToneCurve::Create(sceneWhite, diffuseWhiteNits, peakNits);
+        Expect(curve.has_value(), "Invalid HDR tone curve for control");
+        std::array<unsigned, 4096> bins{};
+        for (std::size_t i = 0; i < control.linearSrgbRgb16.size(); i += 3)
+        {
+            const double y = luminance(control.linearSrgbRgb16.data() + i);
+            ++bins[static_cast<std::size_t>(y * (bins.size() - 1))];
+        }
+        const auto medianTarget = control.linearSrgbRgb16.size() / 6;
+        std::size_t medianBin = 0;
+        for (std::size_t count = bins[0]; count < medianTarget;)
+            count += bins[++medianBin];
+        const double median = static_cast<double>(medianBin) / (bins.size() - 1);
+        const double beforeShoulder = (median / sceneWhite) * diffuseWhiteNits;
+        const double afterShoulder = curve->MapToNits(median);
+        Expect(median > 0.020 && median < 0.023 && beforeShoulder == afterShoulder,
+               "The D500 control has unexpected midtones or the highlight shoulder changed them");
+        std::cout << "D500 control median relative Y: " << median << "; before/after shoulder: "
+                  << beforeShoulder << '/' << afterShoulder << " nits\n";
+        SetLibRawOutOfProcessEnabled(true);
+        const auto helperControl = readFixture(L"HYPERBROWSE_D500_HDR_CONTROL");
+        Expect(helperControl.width == control.width && helperControl.height == control.height
+                   && helperControl.linearSrgbRgb16 == control.linearSrgbRgb16,
+               "The D500 RAW helper and in-process results differed");
+    }
+
+    void RunExpandedLinearRawScenario(RawHdrPilotFixture camera)
+    {
+        using namespace hyperbrowse::decode;
+        const auto input = GetRawHdrFixtureInfo(camera);
+        const bool adobeD500 = camera == RawHdrPilotFixture::AdobeD500;
+        const auto root = RawHdrFixtureDirectory(input.directoryVariable);
+        const auto fixture = [&](const wchar_t* name) { return hyperbrowse::browser::BuildBrowserItemFromPath(root / name); };
+        Expect(IsLibRawBuildEnabled(), "RAW HDR fixture qualification requires LibRaw");
+        struct RestoreHelper
+        {
+            bool enabled = IsLibRawOutOfProcessEnabled();
+            ~RestoreHelper() { SetLibRawOutOfProcessEnabled(enabled); }
+        } restore;
+
+        SetLibRawOutOfProcessEnabled(false);
+        std::wstring error;
+        const auto reject = [&](const wchar_t* name, const wchar_t* reason)
+        {
+            const auto image = DecodeLinearRaw(fixture(name), error);
+            Expect(!image && error.find(reason) != std::wstring::npos,
+                   "The linear decoder did not reject " + Utf8FromWide(name) + ": " + Utf8FromWide(error));
+        };
+        if (camera == RawHdrPilotFixture::PentaxK5)
+        {
+            reject(input.fallback, L"Pentax K-5 14-bit Bayer DNG");
+        }
+        else if (camera == RawHdrPilotFixture::Canon7D)
+        {
+            reject(input.fallback, L"Canon EOS 7D full-resolution");
+            reject(L"Canon-7D-sraw.CR2", L"Canon EOS 7D full-resolution");
+        }
+        else if (camera == RawHdrPilotFixture::CanonR6)
+        {
+            reject(input.fallback, L"Canon EOS R6 full-resolution");
+            reject(L"Canon-R6-crop.CR3", L"Canon EOS R6 full-resolution");
+        }
+        else if (camera == RawHdrPilotFixture::SonyA7S3)
+        {
+            reject(input.fallback, L"Sony a7S III full-resolution uncompressed");
+            reject(L"Sony-a9III-crop.ARW", L"Sony a7S III full-resolution uncompressed");
+        }
+        else if (adobeD500)
+        {
+            reject(input.fallback, L"Adobe DNG Converter 17.1 Nikon D500");
+        }
+        else
+        {
+            for (const auto* name : {L"Nikon-D7000-12bit-lossless.NEF", input.fallback, L"Nikon-D90-12bit-compressed.NEF"})
+                reject(name, L"14-bit lossless");
+        }
+
+        const auto source = fixture(input.original);
+        const auto original = DecodeLinearRaw(source, error);
+        Expect(original && original->width == input.width && original->height == input.height,
+               "Unexpected RAW HDR source crop or layout: " + Utf8FromWide(error));
+        if (adobeD500)
+        {
+            const auto sdr = DecodeViewerFullImage(source, &error);
+            Expect(sdr && sdr->Width() == input.width && sdr->Height() == input.height
+                       && sdr->SourceWidth() == input.width && sdr->SourceHeight() == input.height,
+                   "The Adobe DNG viewer used the embedded preview instead of the full SDR raster: " + Utf8FromWide(error));
+        }
+        SetLibRawOutOfProcessEnabled(true);
+        {
+            const auto helper = DecodeLinearRaw(source, error);
+            Expect(helper && helper->width == original->width && helper->height == original->height
+                       && helper->linearSrgbRgb16 == original->linearSrgbRgb16,
+                   "RAW HDR helper and in-process RGB16 differ: " + Utf8FromWide(error));
+        }
+        const auto rotatedItem = fixture(input.rotated);
+        const auto rotated = DecodeLinearRaw(rotatedItem, error);
+        Expect(rotated && rotated->width == original->height && rotated->height == original->width,
+               "The orientation-tagged helper decode did not rotate: " + Utf8FromWide(error));
+        for (int y = 0; y < original->height; ++y)
+        {
+            const auto* rgb = original->linearSrgbRgb16.data() + static_cast<std::size_t>(y) * original->width * 3;
+            for (int x = 0; x < original->width; ++x, rgb += 3)
+            {
+                const auto* target = rotated->linearSrgbRgb16.data()
+                    + (static_cast<std::size_t>(x) * rotated->width + (original->height - 1 - y)) * 3;
+                if (!std::equal(rgb, rgb + 3, target))
+                    Expect(false, "EXIF Orientation=6 did not rotate each RAW RGB16 pixel clockwise");
+            }
+        }
+        const auto sdr = adobeD500 ? DecodeViewerFullImage(rotatedItem, &error) : DecodeFullImage(rotatedItem, &error);
+        Expect(sdr && sdr->Width() < sdr->Height(), "SDR fallback orientation disagrees with HDR: " + Utf8FromWide(error));
+        if (camera != RawHdrPilotFixture::D7000)
+        {
+            Expect(sdr->SourceWidth() == rotated->width && sdr->SourceHeight() == rotated->height
+                       && (!adobeD500 || (sdr->Width() == rotated->width && sdr->Height() == rotated->height)),
+                   "SDR and HDR portrait crops differ");
+        }
+        std::cout << input.label
+                  << " exact RGB16 helper parity, clockwise orientation and unsupported RAW variants passed.\n";
     }
 
     void RunRawDecoderScenario()

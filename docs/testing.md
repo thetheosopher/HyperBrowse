@@ -102,6 +102,8 @@ The current test target registers:
 - `HyperBrowseFolderWatchSmoke`
 - `HyperBrowseFileOperationMediaCacheSmoke`
 - `HyperBrowseViewerFitSmoke`
+- `HyperBrowseViewerHdrProbeSmoke`
+- `HyperBrowseD500LinearRawSmoke`
 - `HyperBrowseViewerOverlaySmoke`
 - `HyperBrowseViewerInteractionSmoke`
 - `HyperBrowseViewerDeleteFocusSmoke`
@@ -162,6 +164,842 @@ only the latest request may open its folder and deliver updates.
 `HyperBrowseViewerOverlaySmoke` holds a replacement decode to verify that the
 250 ms notice repaints over the existing image without flashing for fast work.
 It also checks file-operation feedback updates and cleanup.
+
+### Viewer HDR presentation probe (developer only)
+
+The probe is off by default. It replaces the single-image viewer's client
+content with a synthetic chart only on an output with HDR currently active.
+It does not decode HDR photos, change the SDR color pipeline, or cover compare
+and slideshow. If HDR is inactive or cannot be presented, the viewer stays
+on its usual SDR path. Use this isolated launch for a local visual check:
+
+```powershell
+$env:HYPERBROWSE_VIEWER_HDR_PROBE = '1'
+.\build\Debug\HyperBrowse.exe --test-single-instance-isolated=hdr-probe '.\tests\fixtures\raw\RAW_NIKON_D1.NEF'
+Remove-Item Env:HYPERBROWSE_VIEWER_HDR_PROBE
+```
+
+`HyperBrowseViewerHdrProbeSmoke` uses WARP and reads actual FP16 swap-chain
+pixels before presentation. It checks opaque neutral `1.0`, `5.0`, and `12.5`,
+the linearized SDR gray and reference-white swatches, and a resize at a
+different DPI. Run `.\build\tests\Debug\HyperBrowseTests.exe --viewer-hdr-hardware`
+to repeat the readback on hardware and report each desktop output's active
+HDR state and SDR white (when available). With both an active HDR output and
+an SDR output, the hardware test also moves a test viewer between them and
+checks the SDR slideshow handoff. Neither run tests panel luminance.
+
+On a physical HDR display, verify three distinct brightness levels and normal
+SDR UI white, using the white swatch as the comparison. Change Windows' SDR
+content brightness and confirm that the swatches and labels change, but the
+test patches do not. Check windowed/full-screen transitions, resize, DPI
+changes, an equal-DPI move to an SDR display and back, HDR off/on, and
+presentation recovery. Check that the retained SDR photo is visible after
+fallback and that compare and slideshow still use SDR. Record physical
+observations separately from the numeric readback. The app does not change
+Windows HDR settings on its own.
+
+With the probe unset and LibRaw enabled, run
+`.\build\tests\Debug\HyperBrowseTests.exe --viewer-raw-sdr-baseline` in fresh
+processes to measure variation in the first SDR Direct2D paint of the bundled
+D1 NEF, navigation to the P7000 NRW, return navigation, and test-process peak
+working set. Paint timing is a software proxy for first visibility; memory is
+for the smoke process, not the GPU or any child process. These are legacy
+controls, not D500 qualification fixtures.
+
+**Phase 0/1 local evidence (2026-12-21).** Windows 11 Pro build 26300 reported
+Intel UHD 770 (driver 32.0.101.7085) and GeForce RTX 5080 (32.0.16.2147).
+The active monitor inventory included 32R84, BenQ XL2730Z, and LG HDR 4K.
+Windows reported two active HDR outputs (`DISPLAY17` and `DISPLAY19`), both
+with SDR white at 240 nits, and one SDR output (`DISPLAY18`). WARP and hardware
+readback both preserved all three patch values exactly. The hardware test
+passed the HDR-to-SDR-to-HDR viewer handoff at 96 DPI on both outputs; a fresh
+Debug application process also submitted an FP16 frame at the reported SDR
+white. The focused Debug viewer fit, interaction, overlay, color-management,
+and HDR probe smoke tests passed.
+
+The five pre-change SDR control runs and ten final disabled-path runs measured:
+
+| Metric | Before range | After range |
+|---|---:|---:|
+| D1 NEF first paint | 186-232 ms | 190-237 ms |
+| P7000 NRW next paint | 236-243 ms | 235-267 ms |
+| D1 NEF return paint | 3.3-16.2 ms | 3.7-18.9 ms |
+| Peak test-process working set | 393-410 MiB | 382-436 MiB |
+
+The ranges overlap, with some slower post-change samples; this is a baseline,
+not a performance qualification. The owner reviewed and accepted the physical
+HDR chart after being asked to check patch separation and SDR reference white.
+During that review, the Debug instance logged successful HDR-to-SDR fallback
+and FP16 presentation on returning to HDR. This closes the Phase 1 presentation
+gate; it is not a measurement of panel luminance. Explicit Windows HDR and
+SDR-white setting changes and device-loss recovery were not separately verified.
+Phase 2 requires the owner-supplied D500 fixtures and a separate goal.
+
+### D500 linear RAW qualification (developer only)
+
+The Nikon path accepts Nikon D500 and D7000 14-bit
+lossless-compressed NEFs and returns packed, oriented linear
+sRGB with 16 bits per channel. LibRaw uses camera white balance when available
+and falls back to daylight. The separate intent does not try WIC. When the
+RAW helper is enabled, it uses the typed RGB16 response; it does not switch
+to in-process decoding if the helper fails. The normal full-image and
+thumbnail decode paths did not change.
+
+`HyperBrowseD500LinearRawSmoke` checks the tone-curve shape, memory limits,
+typed helper messages, and rejection of the bundled D1 NEF by the Nikon path. To repeat
+the two-fixture qualification, set these variables to the original local
+files and run the test executable. The selectors do not copy, modify, or
+distribute the inputs. The tile coordinates and expected values apply to
+the two qualification images, not arbitrary D500 shots.
+
+```powershell
+$env:HYPERBROWSE_D500_HDR_HIGHLIGHTS = '<local highlight NEF path>'
+$env:HYPERBROWSE_D500_HDR_CONTROL = '<local control NEF path>'
+.\build\tests\Debug\HyperBrowseTests.exe --d500-hdr-fixtures
+.\build\tests\Debug\HyperBrowseTests.exe --raw-decoder
+```
+
+In the headless test, the lower neutral reference region defines provisional
+diffuse white at 240 nits. These are relative source measurements, not
+calibrated scene luminance. The software reference curve leaves luminance
+linear up to that white and uses a smooth shoulder toward a 600-nit target.
+The Direct2D HDR Tone Map effect was evaluated for the later viewer path:
+it takes input and output maxima in nits, so using it with RAW still
+requires an explicit white reference and exposure before tone mapping.
+No custom GPU tone mapper or HDR viewer integration is part of Phase 2.
+
+Both private qualification files were identified locally as 14-bit
+lossless-compressed D500 NEFs, 5600 x 3728 active pixels with normal
+orientation (LibRaw flip 0), black level 400 and sensor white level 16383.
+Their camera white-balance multipliers differed, as expected. In the highlight
+file, a linear 16-bit export using LibRaw's default highlight mode put
+614,212 of 20,876,800 RGB pixels on the upper rail, compared with 10,348 CFA
+samples at sensor white. With maximum-multiplier white-balance scaling
+(LibRaw highlight mode 1), no RGB pixels in that file hit the upper rail.
+This identifies avoidable processing clipping; it does not recover
+sensor-clipped detail. The three measured regions had no sensor-white
+samples or upper-rail RGB pixels in the final decode.
+
+| Region | Mean or median linear Y | Result on the 600-nit target |
+|---|---:|---:|
+| Provisional white (mean) | 0.125976 | 240 nits reference |
+| Lower highlight (mean) | 0.187619 | 303.344 nits |
+| Higher highlight (mean) | 0.289341 | 404.162 nits |
+| Control midtone (median) | 0.021734 | 41.406 nits before and after the shoulder |
+
+These are software measurements, not displayed brightness. The Phase 2
+numerical gate passed for this pair.
+Local validation passed:
+
+- `cmake --preset vs2026-x64 -DHYPERBROWSE_BUNDLE_CUDA_REDIST=OFF`
+- `cmake --build --preset debug --target HyperBrowse HyperBrowseTests -- /m`
+- Both Debug executable selectors above.
+- `ctest --preset debug-tests -R '^(HyperBrowseD500LinearRawSmoke|HyperBrowseViewerHdrProbeSmoke|HyperBrowseColorManagementSmoke|HyperBrowsePairedRawJpegSmoke)$'` (4/4).
+
+### Viewer RAW HDR
+
+In **Tools > Settings > Viewer**, check **Enable RAW HDR**
+and choose **Apply**. The setting is off by default and unavailable in builds
+without LibRaw. Leave `HYPERBROWSE_VIEWER_HDR_PROBE` unset to distinguish the
+RAW HDR rendition from the synthetic chart. Open one of the qualified D500 files on an
+HDR-enabled monitor.
+The normal SDR photo appears first. Once the higher-precision frame is ready,
+the HDR viewer uses the same zoom, pan, rotation, and window placement. Moving
+the image to SDR or starting compare/slideshow returns to SDR. Changing the
+output does not require decoding the same image again. Windows HDR is never
+enabled automatically. The normal Color Management setting applies to the SDR
+fallback. HDR converts from linear sRGB to scRGB independently of that setting.
+With the Image status overlay shown, look for `RAW HDR` on the HDR photo and
+`SDR` before the HDR frame is ready or when the viewer falls back.
+
+RAW HDR reserves one high-precision image at a time across viewers, with a
+1 GiB allowance for additional RAW HDR allocations. It counts RGB16/FP16
+processing and upload copies, temporary tone mapping, two FP16 presentation
+buffers, and overhead. This is separate from the existing SDR caches and
+working set. No RAW HDR pixels are prefetched or stored in the persistent
+thumbnail cache. The existing RAW helper uses a temporary typed file that is
+removed after processing. Unsupported inputs, memory limits, helper failures,
+and inactive outputs leave the SDR photo available and log the reason. The
+viewer matches SDR preview shadows and midtones at a 240-nit reference white,
+then blends brighter source tones into the RAW highlight curve. It falls
+back to SDR if the preview pixels cannot be read or the preview is not opaque
+sRGB or untagged. Direct2D maps the result for panels below 600 nits.
+Windows SDR content brightness still sets overlay brightness without
+remapping the prepared photo.
+
+After setting the two fixture variables above, run:
+
+```powershell
+.\build\tests\Debug\HyperBrowseTests.exe --viewer-raw-hdr-pilot
+```
+
+This requires an active HDR output. With an active SDR output, it also tests
+the monitor handoff and verifies retained pixels and zoom/pan/rotation.
+It checks the prepared FP16 highlight and SDR-matched tone levels and exercises rapid navigation,
+changing the helper preference, turning RAW HDR off while viewing a photo,
+enabling it on an SDR output, and closing with HDR work pending. On a
+physical display, verify equal-DPI monitor moves, windowed/full-screen
+transitions, Windows HDR off/on, and Windows SDR-content brightness changes.
+Check that the SDR brightness control affects the chrome without remapping the
+HDR photo. Record the display configuration, highlight separation, and
+normal control exposure separately from software readback.
+
+**Phase 3 local evidence (2026-12-21).** The Debug app and tests built. The
+control fixture's helper RGB16 output matched in-process decoding bit-for-bit,
+and the legacy `--raw-decoder` selector passed. The seven focused
+CTest cases passed (D500 linear RAW, HDR probe, viewer fit, viewer interaction,
+viewer overlay, paired RAW/JPEG, and color management).
+
+The two passing local `--viewer-raw-hdr-pilot` runs measured 0.93-0.94 s to
+first SDR paint and 7.87-8.16 s to first FP16 photo submission, with
+727-753 MiB peak viewer test-process working set. In one run, the linear RAW
+helper child's sampled peak working set was 215 MiB. Those are separate
+process measurements, not simultaneous totals; neither includes GPU memory.
+A separate full Debug app launch submitted an FP16 frame at 240-nit Windows
+SDR white; it logged 19.94 s for HDR frame preparation, including time queued
+on the viewer worker. The smoke timings do not predict cold app startup time.
+
+Five fresh `--viewer-raw-sdr-baseline` runs with both HDR switches unset
+measured 192-221 ms for first NEF paint, 238-249 ms for the NRW, 5.9-8.9 ms for
+the NEF return, and 397-449 MiB peak test-process working set. Paint times
+were within the Phase 1 disabled-path ranges. One memory sample exceeded the
+earlier range (449 vs. 436 MiB); the other four were 397-406 MiB. This small
+sample does not settle the memory non-regression check.
+
+The owner accepted the physical checks for distinct highlight texture, normal
+control exposure, and retained framing on SDR fallback. This closes the Phase 3
+visual gate for the qualification pair; it does not qualify arbitrary D500
+exposure or the separate Phase 4 display-settings cases.
+
+**Phase 4 local evidence (2026-12-21).** Release app and test targets built
+with `cmake --build --preset release --target HyperBrowse HyperBrowseTests -- /m /p:CL_MPCount=6`.
+The nine focused Release CTests passed (the seven Phase 3 cases, Settings,
+and MultiViewerSettings). The dedicated `--viewer-settings` policy selector
+passed in Debug and Release. The broader Debug runtime case failed twice at
+its executor active-count assertion before reaching viewer persistence.
+
+A separate Debug build configured with
+`cmake --preset vs2026-x64 -B .\build\libraw-off -DHYPERBROWSE_ENABLE_LIBRAW=OFF -DHYPERBROWSE_BUNDLE_CUDA_REDIST=OFF`
+built the app and smoke targets. Its Settings, D500 linear RAW, HDR chart
+probe, Color Management, and Viewer Fit cases passed after both fixes
+(5/5), including the disabled HDR checkbox and the diagnosed unavailable RAW
+decoder.
+
+The initial physical Release check found a pink highlight cast. Local
+inspection found 10,348 CFA samples at sensor white in the highlight file.
+In the sampled bright region, maximum-multiplier scaling alone produced
+54,989 strongly magenta pixels out of 54,989 samples. LibRaw highlight
+blending keeps that scaling and reduces false chroma near clipping; the
+same sample bounds then contained 0 strongly magenta pixels out of 40,110
+bright samples. This does not recover the original color of a clipped
+channel. The two unclipped highlight means remained 303.344 and 404.246
+nits, and the control median stayed 41.406 nits. The updated Release
+`--d500-hdr-fixtures`, `--raw-decoder`, and `--viewer-raw-hdr-pilot` passed,
+as did the related D500 linear RAW, Paired RAW/JPEG, Color Management, and
+Settings CTests. The pilot run measured 0.74 s to first SDR paint, 2.76 s
+to first FP16 photo submission, and 725 MiB peak viewer-process working set.
+
+With the earlier three-output desktop restored (`DISPLAY17` and `DISPLAY19`
+HDR at 240-nit SDR white, `DISPLAY18` SDR), eight fresh Debug SDR baseline
+runs measured 195-213 ms first paint, 231-238 ms next paint, 3.5-17.7 ms
+return paint, and 398-410 MiB peak working set. The earlier high memory
+sample did not recur. A single-output run had higher return-paint tails and
+is not a like-for-like comparison.
+
+The owner confirmed the pink cast was gone in the rebuilt Release viewer
+and reported that F11 moved a windowed viewer back to the browser's monitor.
+The Release `--viewer-hdr-hardware` regression reproduced the jump before
+the fix and passed afterward at 96 DPI, including exact restoration of the
+moved window's bounds when leaving full screen. Release `--viewer-raw-hdr-pilot`
+and the viewer fit, interaction, and HDR probe CTests also passed after the
+fix.
+
+The owner accepted the opt-in and `RAW HDR`/`SDR` status, verified F11 on
+the moved viewer's display, and confirmed retained framing through a
+same-scale HDR/SDR monitor move and Windows HDR off/on. They observed that
+changing Windows SDR content brightness affected the overlay, not the
+photo. The Release hardware check reported 96 DPI on both tested outputs;
+the physical observations do not measure emitted luminance. This closes the
+Phase 4 pilot gate for the qualified pair; default-on HDR and other cameras
+were outside that gate.
+
+### D7000 RAW HDR qualification (Phase 5)
+
+The pilot also accepts Nikon D7000 14-bit lossless-compressed NEFs. It uses
+the same preview-based exposure matching, highlight blending, and memory
+limit as the D500.
+
+Download these CC0 files from [raw.pixls.us](https://raw.pixls.us/) into a
+local directory outside the repository. Rename them as shown and verify
+their SHA-256 checksums before running the qualification.
+
+| Source filename | Local filename | SHA-256 |
+| --- | --- | --- |
+| `Lossless compressed 14-bit D7000 NIK_3874.NEF` (record 958) | `Nikon-D7000-14bit-lossless.NEF` | `639945753240005d80488c0462c01e73a7ab82c96d3d1cdb6661f02e1b3c1319` |
+| `Lossless compressed 12-bit D7000 NIK_3877.NEF` | `Nikon-D7000-12bit-lossless.NEF` | `65d8d063de99befa2f8463c3b1114cb5bf71e35aed6466d36fca39e83d0353bc` |
+| `Compressed 14-bit D7000 NIK_3875.NEF` | `Nikon-D7000-14bit-lossy.NEF` | `b8953c3e0ff4e4ca7668f4ea8eef0532b04503162d53e31bfcd7946c05a2cbfe` |
+| Nikon D90 `00001.NEF` (record 1325) | `Nikon-D90-12bit-compressed.NEF` | `9eb3daa4e3d1c1614bccc4c6d136c4166960f936f17c437cc4d11a5786b2df06` |
+
+Make a metadata-only rotation fixture from the verified 14-bit lossless
+D7000 sample. Its big-endian IFD0 Orientation value is `00 01` at byte
+offset `0x7e`; set the low byte to `06` in the copy, not the original.
+
+```powershell
+$env:HYPERBROWSE_D7000_HDR_FIXTURES = '<local fixture directory>'
+$root = $env:HYPERBROWSE_D7000_HDR_FIXTURES
+$bytes = [IO.File]::ReadAllBytes((Join-Path $root 'Nikon-D7000-14bit-lossless.NEF'))
+$bytes[0x7f] = 6
+[IO.File]::WriteAllBytes((Join-Path $root 'Nikon-D7000-orientation6.NEF'), $bytes)
+Get-FileHash (Join-Path $root 'Nikon-D7000-orientation6.NEF')
+.\build\tests\Release\HyperBrowseTests.exe --d7000-hdr-fixtures
+.\build\tests\Release\HyperBrowseTests.exe --viewer-d7000-raw-hdr-pilot
+```
+
+The orientation copy's SHA-256 is
+`ccfa4af47f08a6a55f0302cb56bdebd0a669d159f07673ebfbc43145b591aef9`.
+It verifies rotation plumbing, not a second capture. The fixture check
+passed with exact RGB16 helper parity, clockwise pixel rotation from
+4948 x 3280 to 3280 x 4948, portrait SDR fallback, and rejection of the
+12-bit lossless D7000, 14-bit lossy D7000, and D90 variants.
+
+The source measurement found no CFA or RGB16 clipping in two painted-wood
+highlight tiles, with mean linear Y of 0.141 and 0.233. The Release hardware
+test measured 258 and 359 nits in the prepared FP16 frame, and 100 nits in
+shaded wood. These are encoded luminances, not measurements of emitted
+light. The active HDR-to-SDR-to-HDR handoff retained the prepared frame and
+view geometry; navigating to the lossy variant on HDR kept it in SDR.
+One run measured 590 ms to first SDR paint, 2,264 ms to first HDR present,
+and 539 MiB peak test-process working set, excluding the RAW helper and GPU.
+Both original D500 qualification checks and the focused Release viewer,
+color-management, and paired RAW/JPEG regressions passed. The separate
+LibRaw-disabled Release build passed the viewer settings test and all four
+focused CTests (linear RAW, HDR chart, viewer fit, and viewer interaction).
+
+These results cover one source scene, not all D7000 exposures or other
+camera bodies.
+
+#### SDR-to-HDR tone continuity
+
+Owner feedback on both camera models found that the original fixed exposure
+lifted the image when the HDR frame arrived. On the D7000, shaded wood went
+from an estimated 32 nits in SDR to 101 nits in the original HDR frame.
+With preview matching, the same wood was 32 nits, while the two brighter
+wood tiles reached 147 and 329 nits. The two D500 highlight tiles remained
+distinct at 280 and 405 nits. The D500 control's median was 22.7 nits in SDR
+and 22.6 nits in HDR. These are source estimates at the 240-nit reference,
+not emitted light measurements.
+
+Release `--viewer-d7000-raw-hdr-pilot` and `--viewer-raw-hdr-pilot` passed
+with the corrected curve: shadow and midtone percentiles (10th, 50th, and
+75th) were within 0.1 nit of SDR for all three fixtures. First SDR/HDR times
+were 560/2,264 ms (D7000) and 912/3,077 ms (D500); peak test-process working
+sets were 480/737 MiB, excluding the RAW helper and GPU. Only one HDR output
+was active in these runs, so the cross-monitor handoff was not rerun. The
+fixture, settings, and seven focused Release CTests also passed. The owner
+reported that the corrected transition looked good in the Release retest.
+
+### Pentax K-5 mosaiced DNG qualification (Phase 5)
+
+The pilot accepts the camera-native Pentax K-5 14-bit Bayer DNG 1.1 variant,
+not linear DNG or other Pentax models. LibRaw applies the default crop to
+the mosaic before rendering and orientation. If the SDR decoder gives the
+viewer a different oriented source size, the viewer stays in SDR.
+
+Download these CC0 files from [raw.pixls.us](https://raw.pixls.us/) into a
+local directory outside the repository. Rename them as shown and verify
+their SHA-256 checksums.
+
+| Source filename | Local filename | SHA-256 |
+| --- | --- | --- |
+| `Pentax - K-5 - 14bit (3:2).DNG` (record 1479) | `Pentax-K-5.DNG` | `6f6419209340d07d597ccca66dc367d64cff3308ef2694c8f90c6259f3a5c431` |
+| `Pentax - K-5 II - 14bit (3:2).DNG` (record 873) | `Pentax-K-5-II.DNG` | `aa41f0d9ab8d3e21e468b4c61d4d1ddae6a4fbe37f629b78159246cbb94dd56b` |
+
+Make a metadata-only rotation fixture from the verified K-5 original, just
+like the Nikon D7000 fixture: change the big-endian IFD0 Orientation value
+at offset `0x7e` from `00 01` to `00 06` in the copy.
+
+```powershell
+$env:HYPERBROWSE_PENTAX_K5_HDR_FIXTURES = '<local fixture directory>'
+$root = $env:HYPERBROWSE_PENTAX_K5_HDR_FIXTURES
+$bytes = [IO.File]::ReadAllBytes((Join-Path $root 'Pentax-K-5.DNG'))
+$bytes[0x7f] = 6
+[IO.File]::WriteAllBytes((Join-Path $root 'Pentax-K-5-orientation6.DNG'), $bytes)
+Get-FileHash (Join-Path $root 'Pentax-K-5-orientation6.DNG')
+.\build\tests\Release\HyperBrowseTests.exe --pentax-k5-hdr-fixtures
+.\build\tests\Release\HyperBrowseTests.exe --viewer-pentax-k5-raw-hdr-pilot
+```
+
+The rotation copy's SHA-256 is
+`ff619ec8d6a57d6d3ac74894e2b00dca32c76afd92fc6d22fcfb487beb0aaec4`.
+The 4992 x 3284 mosaic decoded to the same 4928 x 3264 default crop as WIC.
+The Release fixture check verified exact RGB16 helper parity, clockwise
+rotation to 3264 x 4928, matching SDR portrait dimensions, and rejection of
+the K-5 II. In the cropped source, 4,608 of 16,084,992 CFA samples reached
+sensor white and no RGB16 output pixel reached a channel rail.
+
+The Release viewer check submitted distinct fabric highlights at 152 and
+290 nits, with shaded fabric at 49 nits. At the 240-nit reference the 10th,
+50th, and 75th percentiles stayed within 0.7 nit of SDR. These are encoded
+values, not measurements of emitted light. The hardware pass covered HDR
+to SDR and back without losing the frame or view geometry, and the K-5 II
+stayed in SDR on the HDR display. One run measured 189 ms to first SDR
+paint, 1,835 ms to first HDR present, and 532 MiB peak test-process working
+set, excluding the RAW helper and GPU.
+
+The original Nikon fixture and viewer checks, the settings and RAW decoder
+checks, and seven focused Release CTests passed. The LibRaw-disabled Release
+build passed the viewer settings check and three focused CTests. The owner
+reported that the K-5 visual retest looked good. The Ricoh GR III candidate
+was above the existing 24-million-source-pixel limit and was not downloaded
+or enabled.
+
+### Canon EOS 7D full-resolution CR2 qualification (Phase 5)
+
+For CR2, the pilot accepts full-resolution 14-bit Bayer RAW from the Canon
+EOS 7D, not the camera's mRAW or sRAW modes or other bodies. Both full RAW
+captures had no CFA samples at sensor white and no RGB16 channel rails.
+The 5202 x 3464 active image matches WIC; the smaller 5184 x 3456 inset
+does not and is not applied. An oriented size mismatch leaves the viewer
+in SDR.
+
+Download these CC0 files from [raw.pixls.us](https://raw.pixls.us/) by
+record number. Rename them as shown and verify their SHA-256 checksums.
+
+| Record | Local filename | SHA-256 |
+| --- | --- | --- |
+| 131 | `Canon-7D-full.CR2` | `b5e47c5fcf7332ac03e0134926f17a338a42e68c1fd7f83e16f45f4b767544e8` |
+| 1183 | `Canon-7D-second.CR2` | `b303a596a7d8888b56a265d3b9ec78ae4f3fa3dd68c20c8276a50250393fdb39` |
+| 130 | `Canon-7D-mraw.CR2` | `25c746a58363e910e6046a96cf2915fff45fe2995676eb2c97842d0c156d03a7` |
+| 129 | `Canon-7D-sraw.CR2` | `3789b1ba5d880613104637c40a06619cd9f3b54b0cf62d2d95b9f9e885edcf6e` |
+
+Make a rotation fixture from verified record 131 by changing only the
+little-endian IFD0 Orientation value at offset `0x6e` from `01 00` to
+`06 00`. Its SHA-256 is
+`3275ed591045806ddbcbb71cf64bf63ec3b1033e74f8f24492f806beb2aaef89`.
+
+```powershell
+$env:HYPERBROWSE_CANON_7D_HDR_FIXTURES = '<local fixture directory>'
+$root = $env:HYPERBROWSE_CANON_7D_HDR_FIXTURES
+$bytes = [IO.File]::ReadAllBytes((Join-Path $root 'Canon-7D-full.CR2'))
+$bytes[0x6e] = 6
+[IO.File]::WriteAllBytes((Join-Path $root 'Canon-7D-full-orientation6.CR2'), $bytes)
+Get-FileHash (Join-Path $root 'Canon-7D-full-orientation6.CR2')
+.\build\tests\Release\HyperBrowseTests.exe --canon-7d-hdr-fixtures
+.\build\tests\Release\HyperBrowseTests.exe --viewer-canon-7d-raw-hdr-pilot
+```
+
+Both Release checks passed. The fixture check verified exact RGB16 helper
+parity, exact clockwise rotation to 3464 x 5202, matching SDR portrait
+dimensions, and rejection of mRAW and sRAW. The viewer check measured
+bottle reflections at 205 and 387 encoded nits and a table midtone at
+70 nits. The independent color-chart capture's white patch stayed near
+its SDR estimate (206 nits versus 205). Across both captures, the 10th,
+50th, and 75th percentiles stayed within 0.5 nit of SDR at the 240-nit
+reference. These are source values, not measurements of emitted light.
+
+The hardware run preserved view geometry and the retained frame on an
+HDR-to-SDR-to-HDR handoff. The mRAW control stayed in SDR on the HDR display.
+The first full RAW capture painted in SDR in 847 ms and reached HDR in
+3,116 ms. Peak test-process working set was 1,328 MiB across the
+three-file navigation and presentation test, including SDR state but
+excluding the RAW helper and GPU. The HDR memory allowance was unchanged.
+
+Release regression checks passed: all three Nikon and Pentax fixture
+selectors, their three viewer scenarios, `--raw-decoder`, and
+`--viewer-hdr-hardware`. The focused CTests passed in both builds:
+
+```powershell
+cmake --build --preset release --target HyperBrowse HyperBrowseTests
+ctest --preset release-tests -R '^(HyperBrowseD500LinearRawSmoke|HyperBrowseViewerHdrProbeSmoke|HyperBrowseViewerFitSmoke|HyperBrowseViewerInteractionSmoke|HyperBrowseViewerOverlaySmoke|HyperBrowseColorManagementSmoke|HyperBrowsePairedRawJpegSmoke|HyperBrowseSettingsSmoke)$'
+cmake --build .\build\libraw-off --config Release --target HyperBrowse HyperBrowseTests
+ctest --test-dir .\build\libraw-off -C Release --output-on-failure -R '^(HyperBrowseSettingsSmoke|HyperBrowseD500LinearRawSmoke|HyperBrowseViewerHdrProbeSmoke|HyperBrowseViewerFitSmoke|HyperBrowseViewerInteractionSmoke)$'
+```
+
+Both builds succeeded, with 8/8 CTests in the Release preset and 5/5 in
+the existing LibRaw-disabled build.
+
+The owner reported that the Canon 7D visual retest looked good.
+
+### Canon EOS R6 full-resolution CR3 qualification (Phase 5)
+
+For CR3, the pilot accepts only full-resolution, single-image 14-bit Bayer
+RAW from the original EOS R6. C-RAW also reports 14-bit Bayer at the same
+dimensions; the Canon quality tag distinguishes RAW (`4`) from C-RAW (`7`).
+The full RAW readout is 5568 x 3708, with a 5496 x 3670 active image that
+matches WIC. The smaller 5472 x 3648 inset is not applied. The 1.6x crop
+recording, other bodies, and unmatched SDR preview dimensions stay in SDR.
+
+Download these CC0 files from [raw.pixls.us](https://raw.pixls.us/) by
+record number and verify their SHA-256 checksums.
+
+| Record | Local filename | SHA-256 |
+| --- | --- | --- |
+| 4662 | `Canon-R6-full.CR3` | `81fab349ae9080fd0172583b7fd5ea36806e95ffa434909d2ccc6527dde34ee6` |
+| 4660 | `Canon-R6-craw.CR3` | `4775df76433b1e5844bc7a42b95d93efc8438c0a4cd9681e120e23fe3e3007e8` |
+| 4661 | `Canon-R6-crop.CR3` | `6156ee9cfd1a61e08719a8309095d05162891fd2adb8dd1505b31d4716dcee05` |
+
+Make a rotation fixture from verified record 4662 by changing only the
+little-endian IFD0 Orientation value in `CMT1` at offset `0x19a` from
+`01 00` to `06 00`. Its SHA-256 is
+`061b2c914e2c639a9c86b32b0aee0dd51819d1b8e3fc879a01809b394ad0f08c`.
+
+```powershell
+$env:HYPERBROWSE_CANON_R6_HDR_FIXTURES = '<local fixture directory>'
+$root = $env:HYPERBROWSE_CANON_R6_HDR_FIXTURES
+$bytes = [IO.File]::ReadAllBytes((Join-Path $root 'Canon-R6-full.CR3'))
+$bytes[0x19a] = 6
+[IO.File]::WriteAllBytes((Join-Path $root 'Canon-R6-orientation6.CR3'), $bytes)
+Get-FileHash (Join-Path $root 'Canon-R6-orientation6.CR3')
+.\build\tests\Release\HyperBrowseTests.exe --canon-r6-hdr-fixtures
+.\build\tests\Release\HyperBrowseTests.exe --viewer-canon-r6-raw-hdr-pilot
+```
+
+Both Release checks passed. The fixture check verified exact RGB16 helper
+parity, exact clockwise rotation to 3670 x 5496, matching SDR portrait
+dimensions, and rejection of C-RAW and 1.6x crop RAW. None of the
+20,170,320 active CFA samples reached sensor white, and no RGB16 channel
+hit the upper rail. Two wet stone patches reached 226 and 373 encoded
+nits in the FP16 frame (about 161 and 240 in SDR); a figurine midtone
+stayed near 23 nits. At the 240-nit reference the 10th, 50th, and 75th
+percentiles stayed within 0.13 nit of SDR. These are source values, not
+measurements of emitted light.
+
+HDR-to-SDR-to-HDR handoff preserved the frame and view geometry, and
+the C-RAW control stayed SDR on the HDR display. The first SDR paint
+was at 615 ms and the first HDR present at 2,646 ms. Peak test-process
+working set was 704 MiB, excluding the RAW helper and GPU. These results
+cover one full RAW scene and a metadata-only rotation derivative.
+
+The CR2 fixture and viewer checks, D7000 and K-5 fixture checks, and
+`--raw-decoder` passed. The two build commands and focused CTest selections
+from the CR2 qualification also passed again (8/8 Release, 5/5 LibRaw-off).
+The owner reported that the Canon R6 visual retest looked good.
+
+### Sony a7S III full-resolution ARW qualification (Phase 5)
+
+The pilot accepts full-resolution, single-image, uncompressed 14-bit Bayer
+ARW from the Sony a7S III (`ILCE-7SM3`). The native readout is 4288 x 2848.
+LibRaw's 4256 x 2848 active image matches WIC; do not apply the smaller
+4240 x 2832 inset. Both a7S III samples report 14-bit data and the same
+dimensions. LibRaw's `SonyRawFileType` distinguishes uncompressed (`0`)
+from lossy compressed (`2`); its `Quality` field is `6` for both.
+
+Download these CC0 files from [raw.pixls.us](https://raw.pixls.us/) by
+record number and verify their SHA-256 checksums.
+
+| Record | Local filename | SHA-256 |
+| --- | --- | --- |
+| 5417 | `Sony-a7SIII-uncompressed.ARW` | `876c7b74c957b6d8c7f9a1c285806d4a3f62269c1a3af070965bcc02fcf903f1` |
+| 5418 | `Sony-a7SIII-compressed.ARW` | `17e35d98d448b44164ecf414f980e9248b5829233e83a1adbee396b6c1a1a0c6` |
+| 7366 | `Sony-a9III-crop.ARW` | `07ac73fb5a2a3aacf741f06678975f8fbe9c42a981db21449a7517ef812d1221` |
+
+Record 5417 is used unchanged to check native RAW decoding. It does not
+reach the pilot's HDR shoulder. Two local derivatives from the verified
+original check orientation and highlight rendering separately. The
+portrait changes only IFD0 Orientation at `0x4e`. The bracket applies
+synthetic +2 EV to the active Bayer samples above code 512, leaving
+metadata, previews, and the 32 columns outside the active image unchanged.
+It is not a second camera capture.
+
+```powershell
+$env:HYPERBROWSE_SONY_A7S3_HDR_FIXTURES = '<local fixture directory>'
+@'
+import hashlib, os, sys
+from pathlib import Path
+
+root = Path(os.environ["HYPERBROWSE_SONY_A7S3_HDR_FIXTURES"])
+raw = (root / "Sony-a7SIII-uncompressed.ARW").read_bytes()
+assert hashlib.sha256(raw).hexdigest() == "876c7b74c957b6d8c7f9a1c285806d4a3f62269c1a3af070965bcc02fcf903f1"
+assert raw[0x4e:0x50] == b"\x01\0"
+(root / "Sony-a7SIII-orientation6.ARW").write_bytes(raw[:0x4e] + b"\x06\0" + raw[0x50:])
+
+assert sys.byteorder == "little"
+bracket = bytearray(raw)
+strip = memoryview(bracket)[2109440:2109440 + 24424448].cast("H")
+for row in range(2848):
+    start = row * 4288
+    for i in range(start, start + 4256):
+        if strip[i] > 512:
+            strip[i] = 512 + 4 * (strip[i] - 512)
+assert max(strip) < 16383
+(root / "Sony-a7SIII-highlights.ARW").write_bytes(bracket)
+'@ | python -
+```
+
+| Derived file | SHA-256 |
+| --- | --- |
+| `Sony-a7SIII-orientation6.ARW` | `ad55b84acb777055ca030ce97a361141a28eb5efed4bc4f6913d9114c914eb73` |
+| `Sony-a7SIII-highlights.ARW` | `6d60bb6634a2ade58a17ee95fe308fbdd255aa4a028d8577f0fb021ed6b61679` |
+
+```powershell
+cmake --build --preset release --target HyperBrowse HyperBrowseTests
+.\build\tests\Release\HyperBrowseTests.exe --sony-a7s3-hdr-fixtures
+.\build\tests\Release\HyperBrowseTests.exe --viewer-sony-a7s3-raw-hdr-pilot
+ctest --preset release-tests -R '^(HyperBrowseViewerFitSmoke|HyperBrowseViewerHdrProbeSmoke|HyperBrowseD500LinearRawSmoke|HyperBrowseViewerOverlaySmoke|HyperBrowseViewerInteractionSmoke|HyperBrowseColorManagementSmoke|HyperBrowseSettingsSmoke)$'
+cmake --build .\build\libraw-off --config Release --target HyperBrowse HyperBrowseTests
+ctest --test-dir .\build\libraw-off -C Release --output-on-failure -R '^(HyperBrowseViewerHdrProbeSmoke|HyperBrowseD500LinearRawSmoke|HyperBrowseViewerOverlaySmoke|HyperBrowseSettingsSmoke)$'
+```
+
+Both builds, both Sony scenarios, all seven Release CTests, and all four
+LibRaw-disabled CTests passed. The native fixture matched the helper
+RGB16 output exactly, and the portrait matched the expected clockwise
+rotation and SDR dimensions. The compressed ARW and uncompressed a9 III
+crop were rejected for HDR. The R6 fixture and live viewer scenarios, 7D,
+K-5 and D7000 fixture scenarios, and `--raw-decoder` also passed.
+
+The bracket's highest CFA code was 15,976 of 16,383, and no RGB16 channel
+hit the upper rail. Two sky patches in the prepared FP16 frame reached
+200 and 281 encoded nits; a tree midtone stayed at 12 nits. The 10th,
+50th, and 75th percentiles stayed within 0.19 nit of the SDR preview.
+These are source values, not measurements of emitted light. The live
+viewer retained the prepared frame and view geometry on HDR-to-SDR-to-HDR
+handoff, and kept the compressed control in SDR on the HDR display. First
+SDR paint was at 558 ms, first HDR present at 2,518 ms, and peak test-process
+working set was 737 MiB, excluding the RAW helper and GPU.
+
+The owner reported that the Sony a7S III visual retest looked good.
+
+### Initial viewer HDR luminance histogram
+
+The first HDR chart kept the Histogram pane's placement and visibility
+settings while switching from SDR RGB to RAW HDR luminance. The bins
+counted all prepared image pixels before display-specific tone mapping,
+with a 240-nit reference-white marker on the 0-600 nit axis.
+
+```powershell
+cmake --build --preset release --target HyperBrowse HyperBrowseTests
+ctest --preset release-tests -R '^(HyperBrowseViewerOverlaySmoke|HyperBrowseViewerHdrProbeSmoke|HyperBrowseViewerFitSmoke|HyperBrowseViewerInteractionSmoke|HyperBrowseColorManagementSmoke|HyperBrowseSettingsSmoke)$'
+.\build\tests\Release\HyperBrowseTests.exe --viewer-canon-r6-raw-hdr-pilot
+```
+
+The Release build and all six CTests passed. The overlay smoke test drew
+the HDR pane offscreen and verified both the luminance trace and the
+reference-white line. The R6 scenario verified that all 20,170,320 pixels
+were counted, that the graph captured highlights above reference white,
+and that moving to SDR restored the RGB histogram in the same pane.
+The LibRaw-disabled Release build also passed the overlay, HDR probe, and
+settings smoke tests.
+
+Three runs of the R6 scenario before and after the change measured median
+time to first SDR paint of 588 ms and 595 ms, respectively. Median time
+to first HDR present was 2,522 ms before and 2,623 ms after. These are
+end-to-end timings, not an isolated histogram benchmark. Binning runs
+in the existing HDR worker pass and adds 1 KiB of counts to the frame;
+it needs no extra image allocation or GPU readback.
+
+### Combined viewer HDR RGB and luminance histogram
+
+The HDR pane now draws three linear RGB distributions alongside the neutral
+luminance trace. All four use the same reference scale and pixel-count
+axis. The offscreen overlay test checks all four traces and the reference
+marker. The live R6 test verifies that each channel counts every pixel and
+matches its FP16 channel distribution within bin-edge rounding. It also
+verifies that moving to SDR restores the RGB-only pane.
+
+```powershell
+cmake --build --preset release --target HyperBrowseTests
+cmake --build --preset release --target HyperBrowse
+ctest --preset release-tests -R '^(HyperBrowseViewerOverlaySmoke|HyperBrowseViewerHdrProbeSmoke|HyperBrowseD500LinearRawSmoke|HyperBrowseViewerFitSmoke|HyperBrowseViewerInteractionSmoke|HyperBrowseSettingsSmoke)$'
+.\build\tests\Release\HyperBrowseTests.exe --viewer-canon-r6-raw-hdr-pilot
+```
+
+Both builds and all six CTests passed. The LibRaw-disabled build and the
+four focused tests listed below also passed. Over three R6 runs before
+and after, median time to first SDR paint was 579 ms versus 639 ms, and
+first HDR present was 2,539 ms versus 2,859 ms. These are end-to-end
+timings, not isolated histogram costs. The three channel distributions
+add 3 KiB of counts per HDR frame and are collected in the existing worker
+pass with no extra decode or readback.
+
+The owner reported that the combined histogram and display-aware
+highlights looked good on their HDR1400 display. This was a visual check,
+not a luminance measurement.
+
+### Display-aware RAW HDR highlights
+
+The viewer expands highlights above the fixed 240-nit reference white
+on outputs reporting more than 600 nits, with a 1,400-nit ceiling.
+Changing displays reuses the prepared RAW frame. The histogram still
+shows its 0-600 nit reference values before display adaptation.
+
+With the RAW fixture variables set as above, these Release checks passed:
+
+```powershell
+cmake --build --preset release --target HyperBrowse HyperBrowseTests
+.\build\tests\Release\HyperBrowseTests.exe --viewer-hdr-hardware
+.\build\tests\Release\HyperBrowseTests.exe --viewer-canon-r6-raw-hdr-pilot
+.\build\tests\Release\HyperBrowseTests.exe --viewer-canon-7d-raw-hdr-pilot
+.\build\tests\Release\HyperBrowseTests.exe --viewer-raw-hdr-pilot
+ctest --preset release-tests -R '^(HyperBrowseViewerFitSmoke|HyperBrowseViewerHdrProbeSmoke|HyperBrowseD500LinearRawSmoke|HyperBrowseViewerOverlaySmoke|HyperBrowseViewerInteractionSmoke|HyperBrowseSettingsSmoke)$'
+```
+
+GPU readback of synthetic patches verified unchanged 80- and 240-nit
+values and preserved RGB ratios. The 600-nit reference peak reached
+1,000 or 1,400 encoded nits at the corresponding reported peak. A
+reported 4,900 nits stayed at the 1,400-nit ceiling within FP16 rounding.
+Windows reported two HDR outputs (4,900 and 340 nits) and one SDR output.
+The R6, 7D, and D500 scenarios started on the higher-reported output,
+reused their frames across both HDR outputs, then fell back to SDR and
+returned to HDR without losing the prepared frame or view geometry.
+These checks do not measure light emitted by the display.
+
+All six Release CTests passed. The LibRaw-disabled build also succeeded,
+and all four focused tests passed:
+
+```powershell
+cmake --build .\build\libraw-off --config Release --target HyperBrowse HyperBrowseTests
+ctest --test-dir .\build\libraw-off -C Release --output-on-failure -R '^(HyperBrowseViewerHdrProbeSmoke|HyperBrowseD500LinearRawSmoke|HyperBrowseViewerOverlaySmoke|HyperBrowseSettingsSmoke)$'
+```
+
+### Adobe-converted Nikon D500 Bayer DNG evidence (Phase 5)
+
+The local Adobe DNG Converter 17.1 exports used a 5600 x 3728, single-sample
+Bayer main image with lossless JPEG compression and 16-bit storage. The
+default crop starts at (16, 8) and measures 5568 x 3712. These DNG 1.7 files
+also contain smaller linear fast-load images; the selected main RAW is
+the Bayer one. In two locally tested NEF/DNG pairs all 20,876,800 CFA
+samples matched exactly. The source photos are not distributed.
+
+On the tested Windows installation, WIC opened a 1024 x 683 embedded
+preview as the first frame of the supplied DNGs. The viewer now routes
+the qualified layout through LibRaw for full-resolution SDR, regardless
+of whether HDR is enabled. Both viewer renditions use the 5600 x 3728
+active Bayer image rather than the smaller default crop. The Raw helper
+preference is honored, and if full-resolution SDR decoding fails the
+viewer can still use the embedded preview. Unqualified files, thumbnails,
+and export paths keep their existing decode behavior.
+
+For comparison, Adobe DNG Converter 17.1 produced DNG 1.4 exports from
+the CC0 Nikon D500 14-bit lossless NEF ([raw.pixls.us record 2512](https://raw.pixls.us/),
+SHA-256 `90995baaad6eb2f8c0257b8a38ff6c25557fa8d411f29b84630759d9563e35fd`).
+With `-c -p0`, WIC opened a 256 x 171 thumbnail. With `-c -p2` (full-size
+JPEG preview), it opened a 5568 x 3712 image, the size of the default
+crop. Both exports still had the same full-resolution Bayer source. A
+full-size JPEG preview is not required by the qualified viewer path.
+
+To reproduce the qualified medium-preview fixture, save record 2512 as
+`Nikon-D500-public.NEF` and run Adobe DNG Converter 17.1 for Windows:
+
+```powershell
+$env:HYPERBROWSE_ADOBE_D500_HDR_FIXTURES = '<local fixture directory>'
+$root = $env:HYPERBROWSE_ADOBE_D500_HDR_FIXTURES
+$converter = Join-Path $env:ProgramFiles 'Adobe\Adobe DNG Converter\Adobe DNG Converter.exe'
+$options = '-c -p1 -fl -dng1.7.1 -d "{0}" -o Nikon-D500-adobe.DNG "{0}\Nikon-D500-public.NEF"' -f $root
+Start-Process -FilePath $converter -ArgumentList $options -Wait
+$options = '-c -p0 -d "{0}" -o Nikon-D500-public-no-preview.dng "{0}\Nikon-D500-public.NEF"' -f $root
+Start-Process -FilePath $converter -ArgumentList $options -Wait
+$bytes = [IO.File]::ReadAllBytes((Join-Path $root 'Nikon-D500-adobe.DNG'))
+# For this conversion, the little-endian IFD0 Orientation value is at 0x7e.
+if ($bytes[0x7e] -ne 1 -or $bytes[0x7f] -ne 0) { throw 'Unexpected orientation field' }
+$bytes[0x7e] = 6
+[IO.File]::WriteAllBytes((Join-Path $root 'Nikon-D500-adobe-orientation6.DNG'), $bytes)
+```
+
+The fixture test verifies full-resolution SDR output and exact RGB16
+helper parity, clockwise orientation, matching SDR/HDR portrait dimensions,
+and rejection of the unqualified DNG 1.4 control. The live test uses a
+local higher-headroom conversion from the same layout:
+
+```powershell
+$env:HYPERBROWSE_ADOBE_D500_HDR_HIGHLIGHTS = '<local qualified DNG with highlight headroom>'
+cmake --build --preset release --target HyperBrowseTests
+.\build\tests\Release\HyperBrowseTests.exe --adobe-d500-hdr-fixtures
+.\build\tests\Release\HyperBrowseTests.exe --viewer-adobe-d500-raw-hdr-pilot
+cmake --build --preset release --target HyperBrowse
+ctest --preset release-tests -R '^(HyperBrowseViewerFitSmoke|HyperBrowseViewerHdrProbeSmoke|HyperBrowseD500LinearRawSmoke|HyperBrowseViewerOverlaySmoke|HyperBrowseViewerInteractionSmoke|HyperBrowseColorManagementSmoke|HyperBrowseSettingsSmoke)$'
+```
+
+Both builds and both Adobe checks passed, as did the Pentax K-5 fixture and
+live viewer checks, `--raw-decoder`, and all seven focused Release CTests.
+The Adobe live check retained the frame and view geometry across HDR and
+SDR displays. The prepared histogram counted 367,749 pixels above
+reference white, including 342,164 above 281 encoded nits. At the 10th,
+50th, and 75th percentiles, SDR and HDR differed by at most 0.061 nit.
+These are source values, not measurements of emitted light. The first
+full-resolution SDR paint was at 2,109 ms, first HDR present at 4,459 ms,
+and peak test-process working set was 578 MiB, excluding the RAW helper
+and GPU.
+
+The owner visually approved the qualified Adobe DNGs in the Release viewer.
+
+```powershell
+cmake --build .\build\libraw-off --config Release --target HyperBrowse HyperBrowseTests
+ctest --test-dir .\build\libraw-off -C Release --output-on-failure -R '^(HyperBrowseViewerHdrProbeSmoke|HyperBrowseD500LinearRawSmoke|HyperBrowseViewerOverlaySmoke|HyperBrowseSettingsSmoke)$'
+ctest --test-dir .\build\libraw-off -C Release --output-on-failure --timeout 40 -R '^HyperBrowseSettingsSmoke$'
+ctest --test-dir .\build\libraw-off -C Release --output-on-failure --timeout 20 -R '^HyperBrowseDialogGeometrySmoke$'
+```
+
+The LibRaw-disabled build passed. Its HDR probe, linear RAW, viewer
+overlay, and dialog geometry tests passed. The full LibRaw-disabled
+Settings test previously timed out; the LibRaw-enabled Release Settings
+test passed. After all open HyperBrowse instances were closed, the
+LibRaw-disabled Settings test passed an initial retry, five consecutive
+runs with `--repeat until-fail:5`, and the focused five-test run below.
+Each Settings run took about 4 seconds. The earlier timeout did not
+recur; its cause was not confirmed.
+
+```powershell
+ctest --test-dir .\build\libraw-off -C Release --output-on-failure --timeout 40 --repeat until-fail:5 -R '^HyperBrowseSettingsSmoke$'
+ctest --test-dir .\build\libraw-off -C Release --output-on-failure --timeout 40 -R '^(HyperBrowseViewerHdrProbeSmoke|HyperBrowseD500LinearRawSmoke|HyperBrowseViewerOverlaySmoke|HyperBrowseSettingsSmoke|HyperBrowseDialogGeometrySmoke)$'
+```
+
+### Linear DNG evidence (Phase 5)
+
+The linear case is separate from Bayer DNG. The CC0 iPhone 12 Pro sample
+`IMG_1361.DNG` ([raw.pixls.us record 4264](https://raw.pixls.us/)) has
+SHA-256 `e91e77a4533ed7cce551d83330676ea5c47dd5e55fb38adda7819366afdbdfc2`.
+Although the archive download label says 8-bit, the full-resolution raw
+IFD has three 12-bit samples per pixel and `PhotometricInterpretation=34892`
+(`LinearRaw`). The 8-bit image is the preview. The source also carries
+a linearization table, a spatial `ProfileGainTableMap`, a profile tone
+curve, and a semantic-mask subimage.
+
+Vendored LibRaw decoded the 4032 x 3024 source to 3024 x 4032 linear RGB16
+after applying the file's orientation, with no RGB16 channel rails. This
+did not qualify the rendering: at 240-nit reference white, a local
+comparison using the pilot's global tone match estimated the blue sky
+would shift from 112 to 135 nits and the foreground from 36 to 21 nits
+when HDR arrived. A global tone match does not reproduce the file's
+spatial profile. This is source analysis, not a physical display check.
+
+The Release helper rejected the sample in `linear-rgb16` mode (exit code 1,
+no output) and returned an oriented 3024 x 4032 BGRA response in `full`
+mode. ProRAW and other linear DNGs remain SDR; this sample is not a
+qualification for simpler linear DNGs or a request to render gain-map
+exports as HDR.
+
+#### Plain 16-bit LinearRaw reference fixture
+
+A separate reference fixture was derived from the verified CC0 Pentax
+K-5 scene (record 1479), not from ProRAW and not from a new camera capture.
+The Release helper's `linear-rgb16` output was wrapped in an uncompressed
+DNG 1.4 with three unsigned 16-bit channels, `LinearRaw` photometric
+interpretation, linear sRGB colorimetry, and no spatial gain map,
+tone profile, or opcodes. Only the pixel values were carried over from
+the camera source. This fixture describes one controlled layout, not
+outputs from a commercial converter.
+
+| Derived file | SHA-256 |
+| --- | --- |
+| `Pentax-scene-linear-reference.DNG` | `5684392fae59175b3a18d947dc5aae6c040e408d42b1ae3c81d251d7a63a78c0` |
+| `Pentax-scene-linear-reference-orientation6.DNG` | `1a8ee7b126a0f45ffdbe45a41f07623b84a31dc5db81b22a520b31d93b94aa0c` |
+
+With the pilot's decode settings, vendored LibRaw produced 4928 x 3264
+RGB16 with no clipped channel rails. The result differed from the
+input by at most one RGB16 code across 112,860 sampled pixels. The
+Orientation=6 copy decoded to 3264 x 4928, with exact clockwise rotation
+of those pixels. WIC recognized both orientation values, and the Release
+SDR helper produced the matching oriented dimensions.
+
+At 240-nit reference white, the plain fixture's shaded fabric matched
+27.3 nits in SDR to 27.4 nits under the pilot tone curve. Two lit patches
+mapped from 79.6 and 110.7 nits in SDR to 111.0 and 271.7 nits with the
+curve. These are local pixel estimates, not live viewer or monitor
+readbacks. No HDR allowlist change was made. A product rule would need
+to positively distinguish this plain layout from linear files with
+unsupported rendering metadata, not just check bit depth and CFA absence.
+
+### Other smoke coverage
 
 `HyperBrowseQuickSendSmoke` verifies favorite/recent row deduplication,
 background image counts, per-destination last-use persistence, tooltip and

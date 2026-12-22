@@ -116,6 +116,46 @@ int main(int argc, char* argv[])
             hyperbrowse::tests::RunColorManagementWindowScenarios(instance, hwnd);
             RunColorManagementSettingsScenario(instance);
         }
+        else if (selectedScenario == "--viewer-hdr-probe" || selectedScenario == "--viewer-hdr-hardware")
+        {
+            RunViewerHdrProbeScenario(hwnd, selectedScenario == "--viewer-hdr-hardware");
+        }
+        else if (selectedScenario == "--viewer-raw-sdr-baseline")
+        {
+            RunViewerRawSdrBaseline(instance, hwnd);
+        }
+        else if (selectedScenario == "--viewer-raw-hdr-pilot" || selectedScenario == "--viewer-d7000-raw-hdr-pilot"
+                 || selectedScenario == "--viewer-pentax-k5-raw-hdr-pilot" || selectedScenario == "--viewer-canon-7d-raw-hdr-pilot"
+                 || selectedScenario == "--viewer-canon-r6-raw-hdr-pilot" || selectedScenario == "--viewer-sony-a7s3-raw-hdr-pilot"
+                 || selectedScenario == "--viewer-adobe-d500-raw-hdr-pilot")
+        {
+            const auto fixture = selectedScenario == "--viewer-adobe-d500-raw-hdr-pilot" ? RawHdrPilotFixture::AdobeD500
+                : selectedScenario == "--viewer-sony-a7s3-raw-hdr-pilot" ? RawHdrPilotFixture::SonyA7S3
+                : selectedScenario == "--viewer-canon-r6-raw-hdr-pilot" ? RawHdrPilotFixture::CanonR6
+                : selectedScenario == "--viewer-canon-7d-raw-hdr-pilot" ? RawHdrPilotFixture::Canon7D
+                : selectedScenario == "--viewer-pentax-k5-raw-hdr-pilot" ? RawHdrPilotFixture::PentaxK5
+                : selectedScenario == "--viewer-d7000-raw-hdr-pilot" ? RawHdrPilotFixture::D7000 : RawHdrPilotFixture::D500;
+            RunViewerRawHdrPilotScenario(instance, hwnd, fixture);
+        }
+        else if (selectedScenario == "--d500-linear-raw" || selectedScenario == "--d500-hdr-fixtures")
+        {
+            RunD500LinearRawScenario(selectedScenario == "--d500-hdr-fixtures");
+        }
+        else if (selectedScenario == "--d7000-hdr-fixtures" || selectedScenario == "--pentax-k5-hdr-fixtures"
+                 || selectedScenario == "--canon-7d-hdr-fixtures" || selectedScenario == "--canon-r6-hdr-fixtures"
+                 || selectedScenario == "--sony-a7s3-hdr-fixtures" || selectedScenario == "--adobe-d500-hdr-fixtures")
+        {
+            const auto fixture = selectedScenario == "--adobe-d500-hdr-fixtures" ? RawHdrPilotFixture::AdobeD500
+                : selectedScenario == "--sony-a7s3-hdr-fixtures" ? RawHdrPilotFixture::SonyA7S3
+                : selectedScenario == "--canon-r6-hdr-fixtures" ? RawHdrPilotFixture::CanonR6
+                : selectedScenario == "--canon-7d-hdr-fixtures" ? RawHdrPilotFixture::Canon7D
+                : selectedScenario == "--pentax-k5-hdr-fixtures" ? RawHdrPilotFixture::PentaxK5 : RawHdrPilotFixture::D7000;
+            RunExpandedLinearRawScenario(fixture);
+        }
+        else if (selectedScenario == "--raw-decoder")
+        {
+            RunRawDecoderScenario();
+        }
         else if (viewerOverlaysOnly)
         {
             RunViewerOverlayScenario(instance, hwnd);

@@ -12,6 +12,7 @@ namespace hyperbrowse::ui
         constexpr std::wstring_view kEscapeKeyBehaviorValue = L"ViewerEscapeKeyBehavior";
         constexpr std::wstring_view kInvertKeyboardPanningValue = L"InvertKeyboardPanning";
         constexpr std::wstring_view kColorManagementValue = L"ColorManagementEnabled";
+        constexpr std::wstring_view kRawHdrValue = L"ViewerRawHdrEnabled";
         constexpr UINT kMinimumSlideshowDurationMs = 250U;
         constexpr UINT kMaximumSlideshowDurationMs = 60000U;
         constexpr UINT kDefaultSlideshowDurationMs = 3000U;
@@ -81,6 +82,11 @@ namespace hyperbrowse::ui
             state.colorManagementEnabled = value > 1 ? true : value != 0;
         }
 
+        if (readDword(kRawHdrValue, &value))
+        {
+            state.rawHdrEnabled = value == 1;
+        }
+
         return state;
     }
 
@@ -95,5 +101,6 @@ namespace hyperbrowse::ui
         writeDword(kEscapeKeyBehaviorValue, static_cast<DWORD>(state.escapeKeyBehavior));
         writeDword(kInvertKeyboardPanningValue, state.invertKeyboardPanning ? 1UL : 0UL);
         writeDword(kColorManagementValue, state.colorManagementEnabled ? 1UL : 0UL);
+        writeDword(kRawHdrValue, state.rawHdrEnabled ? 1UL : 0UL);
     }
 }

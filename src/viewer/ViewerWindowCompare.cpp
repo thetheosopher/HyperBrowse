@@ -317,7 +317,7 @@ namespace hyperbrowse::viewer
                 std::shared_ptr<const cache::CachedThumbnail> image;
                 try
                 {
-                    image = decode::DecodeFullImage(item, &errorMessage);
+                    image = decode::DecodeViewerFullImage(item, &errorMessage);
                 }
                 catch (const std::exception&)
                 {

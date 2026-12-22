@@ -1,4 +1,5 @@
 #include "viewer/ViewerWindowInternal.h"
+#include "viewer/ViewerRawHdr.h"
 
 namespace
 {
@@ -248,6 +249,7 @@ namespace hyperbrowse::viewer
 
     void ViewerWindow::PrepareForImageChange(bool keepDisplayedImage)
     {
+        if (rawHdr_) rawHdr_->CancelPending();
         pendingLoadActive_ = false;
         if (hwnd_)
         {
@@ -418,6 +420,19 @@ namespace hyperbrowse::viewer
         backgroundExecutor_.reset();
     }
 
+    std::shared_ptr<const ViewerRawHdrFrame> ViewerWindow::CurrentRawHdrFrame(bool canPresent)
+    {
+        const int index = DisplayedImageIndex();
+        if (!currentImage_ || !backgroundExecutor_ || index < 0 || index >= static_cast<int>(items_.size()))
+        {
+            rawHdr_->Reset();
+            return {};
+        }
+        const auto& item = items_[static_cast<std::size_t>(index)];
+        return rawHdr_->Update(hwnd_, item, MakeViewerFullImageCacheKey(item), currentImage_, *backgroundExecutor_,
+                               canPresent, !pendingLoadActive_ && index == currentIndex_);
+    }
+
     void ViewerWindow::LoadCurrentImageAsync(LoadReason reason)
     {
         PrepareForImageChange(reason == LoadReason::Navigation && currentImage_ != nullptr);
@@ -481,7 +496,7 @@ namespace hyperbrowse::viewer
                 std::shared_ptr<const cache::CachedThumbnail> image;
                 try
                 {
-                    image = decode::DecodeFullImage(item, &errorMessage);
+                    image = decode::DecodeViewerFullImage(item, &errorMessage);
                 }
                 catch (const std::exception&)
                 {
@@ -906,7 +921,7 @@ namespace hyperbrowse::viewer
             std::shared_ptr<const cache::CachedThumbnail> image;
             try
             {
-                image = decode::DecodeFullImage(item, &errorMessage);
+                image = decode::DecodeViewerFullImage(item, &errorMessage);
             }
             catch (const std::exception&)
             {

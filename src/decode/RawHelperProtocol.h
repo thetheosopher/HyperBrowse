@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "cache/ThumbnailCache.h"
+#include "decode/LinearRawImage.h"
 
 namespace hyperbrowse::decode
 {
@@ -24,4 +25,6 @@ namespace hyperbrowse::decode
     bool ReadRawHelperPayload(const std::wstring& filePath,
                               RawHelperDecodedPixels* payload,
                               std::wstring* errorMessage);
+    bool WriteLinearRawHelperPayload(const std::wstring& filePath, const LinearRawImage& image, std::wstring* errorMessage);
+    bool ReadLinearRawHelperPayload(const std::wstring& filePath, LinearRawImage& image, std::wstring* errorMessage);
 }

@@ -1670,6 +1670,7 @@ namespace hyperbrowse::tests
                 {L"ViewerEscapeKeyBehavior", static_cast<DWORD>(EscapeKeyBehavior::ActualSize)},
                 {L"InvertKeyboardPanning", 1},
                 {L"ColorManagementEnabled", 0},
+                {L"ViewerRawHdrEnabled", 1},
             };
 
             const ViewerSettingsState restored = ViewerSettingsPersistence::Load(
@@ -1691,7 +1692,8 @@ namespace hyperbrowse::tests
                        && restored.mouseWheelBehavior == MouseWheelBehavior::Navigate
                        && restored.escapeKeyBehavior == EscapeKeyBehavior::ActualSize
                        && restored.invertKeyboardPanning
-                       && !restored.colorManagementEnabled,
+                       && !restored.colorManagementEnabled
+                       && restored.rawHdrEnabled,
                    "Viewer settings persistence did not restore valid viewer and slideshow values");
 
             values[L"SlideshowIntervalMs"] = 1;
@@ -1700,6 +1702,7 @@ namespace hyperbrowse::tests
             values[L"ViewerMouseWheelBehavior"] = 99;
             values[L"ViewerEscapeKeyBehavior"] = 99;
             values[L"ColorManagementEnabled"] = 99;
+            values[L"ViewerRawHdrEnabled"] = 99;
             const ViewerSettingsState fallback = ViewerSettingsPersistence::Load(
                 [&values](std::wstring_view valueName, DWORD* value)
                 {
@@ -1717,7 +1720,8 @@ namespace hyperbrowse::tests
                        && fallback.slideshowTransitionDurationMs == 350
                        && fallback.mouseWheelBehavior == MouseWheelBehavior::Zoom
                        && fallback.escapeKeyBehavior == EscapeKeyBehavior::ExitFullScreen
-                       && fallback.colorManagementEnabled,
+                       && fallback.colorManagementEnabled
+                       && !fallback.rawHdrEnabled,
                    "Viewer settings persistence did not apply defaults to invalid persisted values");
 
             values[L"ViewerEscapeKeyBehavior"] = static_cast<DWORD>(EscapeKeyBehavior::Close);
@@ -1750,10 +1754,12 @@ namespace hyperbrowse::tests
                        && values[L"ViewerMouseWheelBehavior"] == static_cast<DWORD>(MouseWheelBehavior::Navigate)
                        && values[L"ViewerEscapeKeyBehavior"] == static_cast<DWORD>(EscapeKeyBehavior::ActualSize)
                        && values[L"InvertKeyboardPanning"] == 1
-                       && values[L"ColorManagementEnabled"] == 0,
+                       && values[L"ColorManagementEnabled"] == 0
+                       && values[L"ViewerRawHdrEnabled"] == 1,
                    "Viewer settings persistence did not write the expected registry value contract");
             const auto defaults = ViewerSettingsPersistence::Load([](std::wstring_view, DWORD*) { return false; });
             Expect(defaults.colorManagementEnabled
+                       && !defaults.rawHdrEnabled
                        && defaults.escapeKeyBehavior == EscapeKeyBehavior::ExitFullScreen,
                    "Missing viewer preferences did not restore their defaults");
         }

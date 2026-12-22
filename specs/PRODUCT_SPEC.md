@@ -329,6 +329,50 @@ Support:
   text, and histograms are outside this SDR display feature. Physical display
   accuracy and scaling review remain separate validation gates.
 
+### RAW HDR
+
+- **Tools > Settings > Viewer > Enable RAW HDR** is
+  off by default, stored per user, and unavailable without LibRaw. It applies
+  to open and new viewers. It requires active Windows HDR on that viewer's
+  display and one of the following: Nikon D500 or D7000 14-bit
+  lossless-compressed NEF, camera-native Pentax K-5 14-bit Bayer DNG 1.1,
+  Nikon D500 lossless Bayer DNG 1.7 from Adobe DNG Converter 17.1 for Windows,
+  Canon EOS 7D full-resolution 14-bit Bayer CR2, Canon EOS R6
+  full-resolution 14-bit RAW CR3, or Sony a7S III (ILCE-7SM3)
+  full-resolution uncompressed 14-bit Bayer ARW. Pentax uses the DNG default
+  crop before orientation; Canon and Sony use the active image without the
+  smaller inset crop. For DNG, CR2, CR3, and ARW, the HDR frame must match
+  the SDR preview's oriented source dimensions. Canon mRAW, sRAW, C-RAW,
+  EOS R6 crop mode, compressed Sony ARW, other Sony bodies, and other
+  unqualified RAW variants stay in SDR.
+- For the qualified Adobe DNGs, a LibRaw-enabled viewer decodes SDR and HDR
+  from the same full-resolution active Bayer image rather than treating an
+  embedded JPEG as the full image. The full-resolution SDR decode also
+  applies with RAW HDR off. Other DNGs, browser thumbnails, and export
+  workflows retain their existing decode behavior.
+- The single-image viewer shows its normal SDR rendition first. The HDR
+  worker prepares linear RGB independently of the SDR color-management
+  setting, honors the out-of-process RAW preference, and rejects stale work.
+  LibRaw highlight blending reduces false color near clipping; it cannot
+  recover the original color of a clipped sensor channel.
+- The viewer submits FP16 scRGB and uses the SDR preview's luminance
+  distribution to match shadows and midtones at a 240-nit reference white.
+  The match requires an opaque sRGB or untagged preview. Brighter source
+  tones blend into a 600-nit reference image. At presentation, peaks below
+  600 nits use Direct2D tone mapping. Peaks above 600 nits use a smooth
+  highlight expansion toward the peak Windows reports, capped at the
+  qualified 1,400-nit ceiling. It leaves luminance at and below 240 nits
+  unchanged and applies the same gain to all RGB channels. If expansion
+  would exceed the memory budget, the viewer keeps
+  reference HDR and logs the reason. Monitor changes reuse the prepared
+  image when available. RAW HDR budgets one high-precision
+  image at a time and does not store HDR pixels in shared or persistent
+  thumbnail caches. Browser thumbnails, compare, and slideshow remain SDR.
+- The **Image status** overlay identifies `RAW HDR` or `SDR` when enabled.
+  Unsupported inputs, inactive HDR, and decode, memory, or presentation
+  failures leave the normal SDR rendition and log the cause. HyperBrowse never
+  changes Windows display settings.
+
 ### Viewer interactions
 - next / previous image
 - zoom in / out
@@ -337,23 +381,30 @@ Support:
 - pan
 - rotate
 - slideshow
-- full screen
+- full-screen toggle on the viewer's current display
 - keyboard shortcuts
 - mouse wheel support
 
 ### Viewer information overlays
 
 - Four panes are available: **File information**, **Image status**, **Full
-  metadata**, and **RGB histogram**.
+  metadata**, and **Histogram**.
 - Each pane has separate enabled state for windowed and full-screen viewing.
   Corner, stack order, and importance are configurable; overlay text size has
   small, medium, and large presets.
 - When a window is too small, lower-importance panes can be hidden to fit.
   They return when space allows without changing their saved visibility.
 - `Tab` toggles all enabled panes without changing individual pane settings.
-- Histogram calculation runs asynchronously on decoded RGB pixels before
-  monitor-specific color conversion and follows the focused image in compare
-  mode. Loading and unavailable-data states are explicit.
+- The histogram is computed off the UI thread, before monitor-specific
+  processing. It plots decoded RGB in SDR, including the focused compare
+  image. During RAW HDR presentation the same pane plots a neutral
+  luminance trace and three linear RGB channel traces from the prepared
+  frame. All four use 256 bins on the same 0-600 reference scale before
+  display peak adaptation. Luminance is in nits; channel values use the
+  corresponding scRGB levels, with values above the range in the last
+  bin. The 240-nit reference-white marker remains. The chart returns to
+  RGB alone with SDR fallback.
+  Loading and unavailable-data states are explicit.
 
 ### Viewer policies
 - double-click toggles full screen

@@ -23,6 +23,7 @@ The reproducible screenshot image set is documented in
 - Native Win32 desktop application built with CMake and modern C++20.
 - Direct2D and DirectWrite rendering in the browser and viewer, with per-monitor DPI awareness v2.
 - Default-on SDR color-managed thumbnails, viewer, and all compare tiles use each window's monitor profile. **View > Color Management** is a persisted opt-out; unavailable profiles or transforms preserve existing pixels.
+- Opt-in **RAW HDR** in **Tools > Settings > Viewer** for Nikon D500 and D7000 14-bit lossless-compressed NEF, native Pentax K-5 14-bit Bayer DNG 1.1, Nikon D500 lossless Bayer DNG 1.7 from Adobe DNG Converter 17.1 for Windows, Canon EOS 7D full-resolution 14-bit Bayer CR2, Canon EOS R6 full-resolution 14-bit RAW CR3 (not C-RAW or crop mode), and Sony a7S III full-resolution uncompressed 14-bit Bayer ARW. It requires a LibRaw-enabled build and active Windows HDR, and keeps the SDR image available.
 - Tools > Diagnostics > Snapshot separates HEIC/JPEG XL extension recognition, WIC decoder readiness, and observed thumbnail/full-image results; discovery never installs codecs or guarantees file compatibility.
 - Asynchronous folder enumeration, folder tree loading, metadata extraction, folder watching, and thumbnail scheduling.
 - NEF/NRW XMP sidecars for ratings (including Reject), tags/keywords, color labels, and descriptive fields; Pick remains local to HyperBrowse.
@@ -296,7 +297,7 @@ The same catalogue is available in the application from Help > Keyboard Shortcut
 | `C` | Toggle comparison mode |
 | `X` | Activate the compared image |
 | `Space` | Start or stop the slideshow |
-| `F11` / `Ctrl+Enter` | Toggle full-screen mode |
+| `F11` / `Ctrl+Enter` | Toggle full-screen mode on the viewer's current display |
 | `Del` / `Shift+Del` | Move the displayed file to the Recycle Bin / delete it permanently |
 
 ### Configurable viewer overlays
@@ -308,11 +309,11 @@ Choose **Configure overlays...** in the viewer context menu or under **Settings 
 | File information | Filename, folder position, format, file size | Top left | High |
 | Image status | Dimensions, zoom percentage, fit mode | Bottom right | High |
 | Full metadata | Separate Name and folder-only Path fields, followed by available image metadata | Top right | Low |
-| Histogram | 256-bin decoded-image RGB distribution | Bottom left | Normal |
+| Histogram | 256-bin RGB distribution in SDR; RGB plus luminance during RAW HDR | Bottom left | Normal |
 
 Each pane has separate visibility for windowed and full-screen modes. Position, stack order, and importance are shared between modes. Histogram starts disabled; existing overlay, metadata, and text-size preferences are preserved.
 
-Visible panes in each corner stack share the widest pane's width while keeping their individual heights. Other corners are sized independently. The histogram has no caption or reserved title row; loading and error messages are still shown when needed.
+Visible panes in each corner stack share the widest pane's width while keeping their individual heights. Other corners are sized independently. The SDR histogram has no caption or reserved title row; loading and error messages are still shown when needed.
 
 **OK** saves pending changes and closes the dialog. **Apply** saves without closing and is disabled when there are no pending changes. **Cancel**, Esc, or the window close button discard only changes made since the last Apply; settings already applied remain saved.
 
@@ -320,7 +321,7 @@ Panes assigned to the same corner stack inward: downward from a top corner and u
 
 `Tab` and gamepad Y remain the master overlay switch. Hiding overlays does not change individual pane preferences. Long single-line labels use ellipses rather than cutting off text. Long metadata is bounded to the available space; use `Ctrl+I` for the complete image information.
 
-The histogram is computed in the background from the decoded image, before monitor-specific display conversion, rather than from the visible crop or a small browser thumbnail. Zooming, panning, and rotation do not change its counts. For RAW files it describes the decoded/rendered image or preview, not raw sensor exposure. In comparison mode, the configurable panes follow the focused image.
+The histogram is computed in the background from the decoded image, before monitor-specific display conversion, rather than from the visible crop or a small browser thumbnail. In RAW HDR, a neutral luminance trace accompanies the RGB traces on the 0-600 reference scale with a 240-nit white marker. Zooming, panning, and rotation do not change the counts. For RAW files the histogram describes the decoded/rendered image or preview, not raw sensor exposure. In comparison mode, the configurable panes follow the focused image.
 
 ## Architecture Overview
 

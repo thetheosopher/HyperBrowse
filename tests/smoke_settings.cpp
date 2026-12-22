@@ -636,12 +636,15 @@ namespace hyperbrowse::tests::smoke
         constexpr wchar_t kDialogClassName[] = L"HyperBrowseExperimentalSettingsDialog";
         ScopedRegistryDwordBackup appTextSizeBackup(kRegistryPath, kRegistryValueAppTextSize);
         ScopedRegistryDwordBackup slideshowTransitionBackup(kRegistryPath, kRegistryValueUseSlideshowTransition);
+        constexpr wchar_t kViewerRawHdrSetting[] = L"ViewerRawHdrEnabled";
+        ScopedRegistryDwordBackup rawHdrBackup(kRegistryPath, kViewerRawHdrSetting);
         ScopedRegistryDwordBackup thumbnailCacheBackup(kRegistryPath, kRegistryValueThumbnailCacheCapacityOverrideBytes);
         ScopedRegistryDwordBackup metadataCacheBackup(kRegistryPath, kRegistryValueMetadataCacheCapacityOverrideEntries);
         ScopedRegistryDwordBackup prefetchDepthBackup(kRegistryPath, kRegistryValuePrefetchDepthOverride);
         DeleteRegistryValue(kRegistryPath, kRegistryValueAppTextSize);
         DeleteRegistryValue(kRegistryPath, kRegistryValueThumbnailCacheCapacityOverrideBytes);
         DeleteRegistryValue(kRegistryPath, kRegistryValueMetadataCacheCapacityOverrideEntries);
+        DeleteRegistryValue(kRegistryPath, kViewerRawHdrSetting);
         SetRegistryDwordValue(kRegistryPath, kRegistryValueUseSlideshowTransition, 0);
         SetRegistryDwordValue(kRegistryPath, kRegistryValuePrefetchDepthOverride, 7);
 
@@ -955,8 +958,6 @@ namespace hyperbrowse::tests::smoke
                 failAndClose("Experimental Settings did not restore logical focus when returning to the Slideshow page");
                 return;
             }
-            settingsAccessible.Reset();
-
             if (GetDlgItem(dialog, 5601) != nullptr)
             {
                 failAndClose("Experimental Settings unexpectedly created a native OK button");
@@ -1215,6 +1216,29 @@ namespace hyperbrowse::tests::smoke
                 failAndClose("Alt+V did not select the Viewer page in Experimental Settings");
                 return;
             }
+            const bool libRawAvailable = hyperbrowse::decode::IsLibRawBuildEnabled();
+            constexpr wchar_t kRawHdrLabel[] = L"Enable RAW HDR";
+            AccessibleChild rawHdrControl;
+            if (!findAccessibleChildByName(kRawHdrLabel, &rawHdrControl)
+                || rawHdrControl.role != ROLE_SYSTEM_CHECKBUTTON
+                || (rawHdrControl.state & STATE_SYSTEM_CHECKED) != 0
+                || ((rawHdrControl.state & STATE_SYSTEM_UNAVAILABLE) == 0) != libRawAvailable)
+            {
+                failAndClose("The RAW HDR setting did not expose its off-by-default and LibRaw availability state");
+                return;
+            }
+            if (libRawAvailable)
+            {
+                SendMessageW(dialog, WM_SYSKEYDOWN, L'H', 0);
+                SendMessageW(dialog, WM_KEYDOWN, VK_SPACE, 0);
+                if (!findAccessibleChildByName(kRawHdrLabel, &rawHdrControl)
+                    || (rawHdrControl.state & STATE_SYSTEM_CHECKED) == 0)
+                {
+                    failAndClose("Keyboard activation did not opt into RAW HDR");
+                    return;
+                }
+            }
+            settingsAccessible.Reset();
             SendMessageW(dialog, WM_SYSKEYDOWN, L'P', 0);
             if (experimentalState->page != hyperbrowse::ui::dialog_detail::ConsolidatedSettingsPage::Performance)
             {
@@ -1262,6 +1286,13 @@ namespace hyperbrowse::tests::smoke
             {
                 failAndClose("Custom Viewer setting activation did not persist through Apply (value="
                     + std::to_string(transitionEnabled) + ")");
+                return;
+            }
+            DWORD rawHdrEnabled = 0;
+            if (!TryReadRegistryDwordValue(kRegistryPath, kViewerRawHdrSetting, &rawHdrEnabled)
+                || rawHdrEnabled != (libRawAvailable ? 1UL : 0UL))
+            {
+                failAndClose("Settings Apply did not persist the expected RAW HDR preference");
                 return;
             }
 

@@ -1,4 +1,6 @@
 #include "viewer/ViewerWindowInternal.h"
+#include "viewer/ViewerHdrProbe.h"
+#include "viewer/ViewerRawHdr.h"
 
 namespace
 {
@@ -114,7 +116,9 @@ namespace hyperbrowse::viewer
         , infoOverlaysVisible_(LoadViewerInfoOverlaysVisibleSetting())
         , infoOverlayTextSize_(LoadViewerInfoOverlayTextSizeSetting())
         , fullMetadataVisible_(LoadViewerFullMetadataVisibleSetting(kRegistryValueViewerWindowedFullMetadataVisible))
+        , hdrChartRequested_(ViewerHdrProbe::IsRequested())
     {
+        if (hdrChartRequested_) hdrProbe_ = std::make_unique<ViewerHdrProbe>();
         SetOverlaySettings(DefaultOverlaySettings());
         menuFont_ = CreateViewerMenuFont(appTextSize_);
         backgroundBrush_ = CreateSolidBrush(BackgroundColor(false));
@@ -141,8 +145,10 @@ namespace hyperbrowse::viewer
         asyncState_->targetWindow.store(nullptr, std::memory_order_release);
         DrainHistogramResults(hwnd_);
         compareAsyncState_->sessionGeneration.fetch_add(1, std::memory_order_acq_rel);
+        if (rawHdr_) rawHdr_->Reset();
         WaitForBackgroundTasks();
 
+        if (hdrProbe_) hdrProbe_->Reset();
         ReleaseD2DResources();
 
         if (hwnd_ && IsWindow(hwnd_))
@@ -310,6 +316,39 @@ namespace hyperbrowse::viewer
         return displayColors_->IsEnabled();
     }
 
+    void ViewerWindow::SetRawHdrEnabled(bool enabled)
+    {
+        enabled = enabled && decode::IsLibRawBuildEnabled();
+        if (enabled == IsRawHdrEnabled()) return;
+
+        if (enabled)
+        {
+            try
+            {
+                auto rawHdr = std::make_unique<ViewerRawHdr>();
+                if (!hdrProbe_) hdrProbe_ = std::make_unique<ViewerHdrProbe>();
+                rawHdr_ = std::move(rawHdr);
+            }
+            catch (const std::bad_alloc&)
+            {
+                util::LogError(L"Viewer RAW HDR unavailable: unable to allocate viewer HDR state.");
+                return;
+            }
+        }
+        else
+        {
+            rawHdr_.reset();
+            if (hdrChartRequested_) hdrProbe_->Reset();
+            else hdrProbe_.reset();
+        }
+        RequestRepaint();
+    }
+
+    bool ViewerWindow::IsRawHdrEnabled() const noexcept
+    {
+        return rawHdr_ != nullptr;
+    }
+
     void ViewerWindow::SetColorProfileProvider(services::DisplayColorService::ProfileProvider provider)
     {
         displayColors_->SetProfileProvider(std::move(provider));
@@ -409,6 +448,7 @@ namespace hyperbrowse::viewer
         slideshowIntervalMs_ = std::max<UINT>(250, intervalMs);
         slideshowTimerId_ = SetTimer(hwnd_, 1, slideshowIntervalMs_, nullptr);
         slideshowActive_ = slideshowTimerId_ != 0;
+        if (hdrProbe_ && slideshowActive_) RequestRepaint();
         slideshowAdvancePending_ = false;
         if (slideshowActive_ && currentImage_ && !pendingLoadActive_)
         {
@@ -418,6 +458,7 @@ namespace hyperbrowse::viewer
 
     void ViewerWindow::StopSlideshow()
     {
+        if (hdrProbe_ && slideshowActive_) RequestRepaint();
         if (hwnd_ && slideshowTimerId_ != 0)
         {
             KillTimer(hwnd_, slideshowTimerId_);

@@ -197,7 +197,8 @@ namespace hyperbrowse::ui
                     viewerMouseWheelBehavior_,
                     invertKeyboardPanning_,
                     viewerEscapeKeyBehavior_,
-                    colorManagementEnabled_});
+                    colorManagementEnabled_,
+                    viewerRawHdrEnabled_});
             slideshowIntervalMs_ = viewerSettings.slideshowIntervalMs;
             slideshowTransitionStyle_ = viewerSettings.slideshowTransitionStyle;
             slideshowTransitionDurationMs_ = viewerSettings.slideshowTransitionDurationMs;
@@ -206,6 +207,7 @@ namespace hyperbrowse::ui
             invertKeyboardPanning_ = viewerSettings.invertKeyboardPanning;
             viewerEscapeKeyBehavior_ = viewerSettings.escapeKeyBehavior;
             colorManagementEnabled_ = viewerSettings.colorManagementEnabled;
+            viewerRawHdrEnabled_ = viewerSettings.rawHdrEnabled;
             const PerformanceSettingsState performanceState = PerformanceSettingsPersistence::Load(
                 [&](std::wstring_view valueName, DWORD* persistedValue)
                 {
@@ -385,7 +387,8 @@ namespace hyperbrowse::ui
                     viewerMouseWheelBehavior_,
                     invertKeyboardPanning_,
                     viewerEscapeKeyBehavior_,
-                    colorManagementEnabled_},
+                    colorManagementEnabled_,
+                    viewerRawHdrEnabled_},
                 [&](std::wstring_view valueName, DWORD value)
                 {
                     const std::wstring registryValueName(valueName);

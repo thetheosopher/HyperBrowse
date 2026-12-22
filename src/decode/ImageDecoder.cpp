@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -39,6 +40,7 @@ namespace
 
     std::atomic_bool g_nvJpegEnabled{false};
     std::atomic_bool g_libRawOutOfProcessEnabled{true};
+    std::atomic_uint64_t g_libRawHelperPreferenceGeneration{};
     constexpr DWORD kRawHelperThumbnailTimeoutMs = 8000;
     constexpr DWORD kRawHelperFullImageTimeoutMs = 30000;
     constexpr std::array<hyperbrowse::decode::SupportedFileType, 17> kSupportedFileTypes = {{
@@ -844,16 +846,11 @@ namespace
     }
 
 #if defined(HYPERBROWSE_ENABLE_LIBRAW)
-    bool InvokeLibRawHelper(const hyperbrowse::decode::LibRawHelperInvocation& invocation,
-                            DWORD timeoutMs,
-                            hyperbrowse::decode::RawHelperDecodedPixels* payload,
-                            std::wstring* errorMessage)
+    bool RunLibRawHelperProcess(const hyperbrowse::decode::LibRawHelperInvocation& invocation,
+                                DWORD timeoutMs,
+                                std::wstring* errorMessage,
+                                std::stop_token stop = {})
     {
-        if (!payload)
-        {
-            return false;
-        }
-
         const std::wstring helperPath = RawHelperExecutablePath();
         if (helperPath.empty() || !fs::exists(fs::path(helperPath)))
         {
@@ -866,7 +863,13 @@ namespace
 
         std::wstring commandLine = QuoteCommandLineArgument(helperPath);
         commandLine.append(L" --mode ");
-        commandLine.append(invocation.mode == hyperbrowse::decode::LibRawHelperMode::Thumbnail ? L"thumbnail" : L"full");
+        using Mode = hyperbrowse::decode::LibRawHelperMode;
+        switch (invocation.mode)
+        {
+        case Mode::Thumbnail: commandLine.append(L"thumbnail"); break;
+        case Mode::FullImage: commandLine.append(L"full"); break;
+        case Mode::LinearRgb16: commandLine.append(L"linear-rgb16"); break;
+        }
         commandLine.append(L" --input ");
         commandLine.append(QuoteCommandLineArgument(invocation.filePath));
         commandLine.append(L" --output ");
@@ -905,7 +908,13 @@ namespace
             return false;
         }
 
-        const DWORD waitResult = WaitForSingleObject(processInfo.hProcess, timeoutMs);
+        const auto started = GetTickCount64();
+        DWORD waitResult{};
+        do
+        {
+            waitResult = WaitForSingleObject(processInfo.hProcess,
+                                             stop.stop_possible() ? (std::min)(timeoutMs, 50UL) : timeoutMs);
+        } while (waitResult == WAIT_TIMEOUT && !stop.stop_requested() && GetTickCount64() - started < timeoutMs);
         if (waitResult == WAIT_TIMEOUT)
         {
             TerminateProcess(processInfo.hProcess, WAIT_TIMEOUT);
@@ -915,7 +924,8 @@ namespace
 
             if (errorMessage)
             {
-                *errorMessage = L"The RAW helper timed out and was terminated.";
+                *errorMessage = stop.stop_requested() ? L"The RAW helper request was cancelled."
+                                                       : L"The RAW helper timed out and was terminated.";
             }
             return false;
         }
@@ -943,7 +953,16 @@ namespace
             return false;
         }
 
-        return hyperbrowse::decode::ReadRawHelperPayload(invocation.outputFilePath, payload, errorMessage);
+        return true;
+    }
+
+    bool InvokeLibRawHelper(const hyperbrowse::decode::LibRawHelperInvocation& invocation,
+                            DWORD timeoutMs,
+                            hyperbrowse::decode::RawHelperDecodedPixels* payload,
+                            std::wstring* errorMessage)
+    {
+        return RunLibRawHelperProcess(invocation, timeoutMs, errorMessage)
+            && hyperbrowse::decode::ReadRawHelperPayload(invocation.outputFilePath, payload, errorMessage);
     }
 
     void ConfigureRawPostprocess(LibRaw& processor, bool halfSize)
@@ -989,6 +1008,35 @@ namespace
 #else
         return processor.open_file(std::string(filePath.begin(), filePath.end()).c_str());
 #endif
+    }
+
+    bool IsQualifiedAdobeD500Dng(LibRaw& processor)
+    {
+        const auto& data = processor.imgdata;
+        const auto& sizes = data.sizes;
+        const auto& crop = sizes.raw_inset_crops[0];
+        const auto& levels = data.color.dng_levels;
+        constexpr unsigned kDngVersion17 = 0x01070000;
+        constexpr unsigned kD500BayerPattern = 0xb4b4b4b4;
+        constexpr unsigned kNikonLosslessCompression = 3;
+        if (data.idata.maker_index != LIBRAW_CAMERAMAKER_Nikon || std::string_view(data.idata.normalized_model) != "D500"
+            || std::string_view(data.idata.software) != "Adobe DNG Converter 17.1 (Windows)"
+            || data.idata.dng_version != kDngVersion17 || data.idata.raw_count != 1
+            || data.idata.filters != kD500BayerPattern || data.idata.colors != 3 || data.color.raw_bps != 16
+            || data.makernotes.nikon.NEFCompression != kNikonLosslessCompression || levels.dng_whitelevel[0] != 15520
+            || sizes.raw_width != 5600 || sizes.raw_height != 3728
+            || sizes.left_margin != 0 || sizes.top_margin != 0 || sizes.width != 5600 || sizes.height != 3728
+            || crop.cleft != 16 || crop.ctop != 8 || crop.cwidth != 5568 || crop.cheight != 3712)
+        {
+            return false;
+        }
+        if (std::ranges::any_of(levels.rawopcodes, [](const auto& opcode) { return opcode.len != 0; }))
+        {
+            return false;
+        }
+        libraw_decoder_info_t decoder{};
+        return processor.get_decoder_info(&decoder) == LIBRAW_SUCCESS && decoder.decoder_name
+            && std::string_view(decoder.decoder_name) == "lossless_dng_load_raw()";
     }
 
     std::shared_ptr<const hyperbrowse::cache::CachedThumbnail> BuildCachedThumbnailFromProcessedImage(const libraw_processed_image_t* image,
@@ -1407,6 +1455,11 @@ namespace
 
 namespace hyperbrowse::decode
 {
+#if defined(HYPERBROWSE_ENABLE_LIBRAW)
+    static std::optional<LinearRawImage> DecodeLinearRawInProcess(const browser::BrowserItem& item, std::wstring& errorMessage,
+                                                                std::stop_token stop);
+#endif
+
     void SetNvJpegAccelerationEnabled(bool enabled)
     {
         g_nvJpegEnabled.store(enabled && IsNvJpegBuildEnabled(), std::memory_order_release);
@@ -1423,12 +1476,19 @@ namespace hyperbrowse::decode
 
     void SetLibRawOutOfProcessEnabled(bool enabled)
     {
-        g_libRawOutOfProcessEnabled.store(enabled && IsLibRawBuildEnabled(), std::memory_order_release);
+        enabled = enabled && IsLibRawBuildEnabled();
+        if (g_libRawOutOfProcessEnabled.exchange(enabled, std::memory_order_acq_rel) != enabled)
+            g_libRawHelperPreferenceGeneration.fetch_add(1, std::memory_order_acq_rel);
     }
 
     bool IsLibRawOutOfProcessEnabled()
     {
         return IsLibRawBuildEnabled() && g_libRawOutOfProcessEnabled.load(std::memory_order_acquire);
+    }
+
+    std::uint64_t LibRawHelperPreferenceGeneration()
+    {
+        return g_libRawHelperPreferenceGeneration.load(std::memory_order_acquire);
     }
 
     std::wstring DescribeRawDecodingState()
@@ -1480,6 +1540,19 @@ namespace hyperbrowse::decode
             {
                 *errorMessage = L"The RAW helper invocation is missing the input or output path.";
             }
+
+            return false;
+        }
+
+        if (invocation.mode == LibRawHelperMode::LinearRgb16)
+        {
+            browser::BrowserItem item;
+            item.filePath = invocation.filePath;
+            item.fileType = FileTypeFromPath(item.filePath);
+            std::wstring error;
+            auto image = DecodeLinearRawInProcess(item, error, {});
+            if (image) return WriteLinearRawHelperPayload(invocation.outputFilePath, *image, errorMessage);
+            if (errorMessage) *errorMessage = std::move(error);
             return false;
         }
 
@@ -1823,8 +1896,8 @@ namespace hyperbrowse::decode
         return thumbnails;
     }
 
-    std::shared_ptr<const cache::CachedThumbnail> DecodeFullImage(const browser::BrowserItem& item,
-                                                                  std::wstring* errorMessage)
+    static std::shared_ptr<const cache::CachedThumbnail> DecodeFullImageImpl(const browser::BrowserItem& item,
+        std::wstring* errorMessage, bool viewer)
     {
         hyperbrowse::util::Stopwatch stopwatch;
         if (IsWicFileType(item.fileType))
@@ -1836,17 +1909,50 @@ namespace hyperbrowse::decode
 
         if (IsRawFileType(item.fileType))
         {
-            if (auto image = TryDecodeRawFullImageWithWic(item))
+#if defined(HYPERBROWSE_ENABLE_LIBRAW)
+            bool useDngMosaic = false;
+            if (viewer && NormalizeFileType(item.fileType) == L"dng")
             {
-                hyperbrowse::util::RecordTiming(L"viewer.decode.raw.wic", stopwatch.ElapsedMilliseconds());
+                auto processor = std::make_unique<LibRaw>();
+                const int result = OpenRawFile(*processor, item.filePath);
+                if (result == LIBRAW_SUCCESS)
+                    useDngMosaic = IsQualifiedAdobeD500Dng(*processor);
+                else
+                    util::IncrementCounter(L"viewer.decode.dng.qualification_metadata_failures");
+            }
+#else
+            (void)viewer;
+            constexpr bool useDngMosaic = false;
+#endif
+            const auto decodeWic = [&]()
+            {
+                auto image = TryDecodeRawFullImageWithWic(item);
+                if (image) util::RecordTiming(L"viewer.decode.raw.wic", stopwatch.ElapsedMilliseconds());
                 return image;
+            };
+            if (!useDngMosaic)
+            {
+                if (auto image = decodeWic()) return image;
             }
 
 #if defined(HYPERBROWSE_ENABLE_LIBRAW)
+            std::wstring dngError;
+            auto* rawError = useDngMosaic ? &dngError : errorMessage;
             auto image = IsLibRawOutOfProcessEnabled() && IsLibRawHelperExecutableAvailable()
-                ? DecodeRawFullImageWithHelper(item, errorMessage)
-                : DecodeRawFullImage(item, errorMessage);
+                ? DecodeRawFullImageWithHelper(item, rawError)
+                : DecodeRawFullImage(item, rawError);
             hyperbrowse::util::RecordTiming(L"viewer.decode.raw", stopwatch.ElapsedMilliseconds());
+            if (!image && useDngMosaic)
+            {
+                util::IncrementCounter(L"viewer.decode.dng.full_resolution_failures");
+                if (auto preview = decodeWic())
+                {
+                    util::IncrementCounter(L"viewer.decode.dng.preview_fallbacks");
+                    if (errorMessage) errorMessage->clear();
+                    return preview;
+                }
+                if (errorMessage) *errorMessage = std::move(dngError);
+            }
             return image;
 #else
             if (errorMessage)
@@ -1862,5 +1968,217 @@ namespace hyperbrowse::decode
             *errorMessage = L"The current viewer build supports JPEG, PNG, GIF, TIFF, and RAW formats ARW, CR2, CR3, DNG, NEF, NRW, RAF, and RW2.";
         }
         return {};
+    }
+
+    std::shared_ptr<const cache::CachedThumbnail> DecodeFullImage(const browser::BrowserItem& item,
+        std::wstring* errorMessage)
+    {
+        return DecodeFullImageImpl(item, errorMessage, false);
+    }
+
+    std::shared_ptr<const cache::CachedThumbnail> DecodeViewerFullImage(const browser::BrowserItem& item,
+        std::wstring* errorMessage)
+    {
+        return DecodeFullImageImpl(item, errorMessage, true);
+    }
+
+    bool IsLinearRawCandidate(std::wstring_view fileType)
+    {
+        const auto type = NormalizeFileType(fileType);
+        return type == L"nef" || type == L"dng" || type == L"cr2" || type == L"cr3" || type == L"arw";
+    }
+
+#if defined(HYPERBROWSE_ENABLE_LIBRAW)
+    static std::optional<LinearRawImage> DecodeLinearRawInProcess(const browser::BrowserItem& item, std::wstring& errorMessage,
+                                                                std::stop_token stop)
+    {
+        const auto type = NormalizeFileType(item.fileType);
+        if (type != L"nef" && type != L"dng" && type != L"cr2" && type != L"cr3" && type != L"arw")
+        {
+            errorMessage = L"Linear RAW decode requires a supported NEF, DNG, CR2, CR3, or ARW.";
+            return std::nullopt;
+        }
+        LibRaw processor;
+        processor.set_progress_handler([](void* context, LibRaw_progress, int, int)
+        {
+            return static_cast<const std::stop_token*>(context)->stop_requested() ? 1 : 0;
+        }, &stop);
+        const auto failed = [&](std::wstring_view stage, int code)
+        {
+            errorMessage = L"Linear RAW " + std::wstring(stage) + L" failed: " + WideErrorString(libraw_strerror(code));
+            return std::nullopt;
+        };
+        int status = OpenRawFile(processor, item.filePath);
+        if (status != LIBRAW_SUCCESS) return failed(L"open", status);
+
+        const auto& data = processor.imgdata;
+        const std::string_view model(data.idata.normalized_model);
+        constexpr unsigned kNikonLosslessCompression = 3;
+        constexpr unsigned kDngVersion11 = 0x01010000;
+        constexpr unsigned kPentaxK5BayerPattern = 0x1e1e1e1e;
+        constexpr unsigned kCanon7DBayerPattern = 0x4b4b4b4b;
+        constexpr unsigned kCanonR6BayerPattern = 0xb4b4b4b4;
+        constexpr unsigned kSonyA7S3BayerPattern = 0xb4b4b4b4;
+        constexpr short kCanonFullRawQuality = 4;
+        constexpr unsigned kSonyUncompressed14Bit = 0;
+        const bool dng = type == L"dng";
+        const bool cr2 = type == L"cr2";
+        const bool cr3 = type == L"cr3";
+        const bool arw = type == L"arw";
+        const bool adobeD500 = dng && IsQualifiedAdobeD500Dng(processor);
+        bool qualified;
+        if (dng)
+        {
+            qualified = adobeD500 || (data.idata.maker_index == LIBRAW_CAMERAMAKER_Pentax && model == "K-5"
+                && data.idata.dng_version == kDngVersion11 && data.idata.raw_count == 1
+                && data.idata.filters == kPentaxK5BayerPattern && data.idata.colors == 3
+                && std::string_view(data.idata.software).starts_with("K-5 Ver "));
+        }
+        else if (cr2)
+        {
+            qualified = data.idata.maker_index == LIBRAW_CAMERAMAKER_Canon && model == "EOS 7D"
+                && data.idata.dng_version == 0 && data.idata.raw_count == 1
+                && data.idata.filters == kCanon7DBayerPattern && data.idata.colors == 3
+                && !processor.is_sraw();
+        }
+        else if (cr3)
+        {
+            qualified = data.idata.maker_index == LIBRAW_CAMERAMAKER_Canon && model == "EOS R6"
+                && data.idata.dng_version == 0 && data.idata.raw_count == 1
+                && data.idata.filters == kCanonR6BayerPattern && data.idata.colors == 3
+                && data.makernotes.canon.Quality == kCanonFullRawQuality
+                && data.sizes.raw_width == 5568 && data.sizes.raw_height == 3708;
+        }
+        else if (arw)
+        {
+            qualified = data.idata.maker_index == LIBRAW_CAMERAMAKER_Sony && model == "ILCE-7SM3"
+                && data.idata.dng_version == 0 && data.idata.raw_count == 1
+                && data.idata.filters == kSonyA7S3BayerPattern && data.idata.colors == 3
+                && data.makernotes.sony.SonyRawFileType == kSonyUncompressed14Bit
+                && data.sizes.raw_width == 4288 && data.sizes.raw_height == 2848;
+        }
+        else
+        {
+            qualified = data.idata.maker_index == LIBRAW_CAMERAMAKER_Nikon && (model == "D500" || model == "D7000")
+                && data.idata.dng_version == 0 && data.makernotes.nikon.NEFCompression == kNikonLosslessCompression;
+        }
+        if (!qualified || (!adobeD500 && data.color.raw_bps != 14))
+        {
+            errorMessage = dng
+                ? L"Linear RAW decode requires a camera-native Pentax K-5 14-bit Bayer DNG 1.1 or a supported "
+                  L"Adobe DNG Converter 17.1 Nikon D500 lossless Bayer DNG."
+                : cr2 ? L"Linear RAW decode requires a Canon EOS 7D full-resolution 14-bit Bayer CR2."
+                : cr3 ? L"Linear RAW decode requires a Canon EOS R6 full-resolution 14-bit RAW CR3, not C-RAW or crop mode."
+                : arw ? L"Linear RAW decode requires a Sony a7S III full-resolution uncompressed 14-bit Bayer ARW."
+                : L"Linear RAW decode requires a Nikon D500 or D7000 14-bit lossless-compressed NEF.";
+            return std::nullopt;
+        }
+
+        const std::uint64_t rawPixels = std::uint64_t{data.sizes.raw_width} * data.sizes.raw_height;
+        if (rawPixels == 0 || rawPixels > kMaxLinearRawPixels)
+        {
+            errorMessage = L"Unsupported RAW dimensions for linear RAW decode.";
+            return std::nullopt;
+        }
+
+        auto& params = processor.imgdata.params;
+        params.output_bps = 16;
+        params.output_color = 1;
+        params.gamm[0] = params.gamm[1] = 1.0;
+        params.no_auto_bright = 1;
+        params.adjust_maximum_thr = 0.0f;
+        params.use_camera_wb = 1;
+        processor.imgdata.rawparams.options |= LIBRAW_RAWOPTIONS_CAMERAWB_FALLBACK_TO_DAYLIGHT;
+        // Keep maximum-multiplier scaling, but blend chroma where a camera channel saturates.
+        params.highlight = 2;
+
+        status = processor.unpack();
+        if (status != LIBRAW_SUCCESS) return failed(L"unpack", status);
+        if ((cr2 || cr3 || arw) && !data.rawdata.raw_image)
+        {
+            errorMessage = arw ? L"LibRaw did not return a Sony Bayer RAW mosaic."
+                               : L"LibRaw did not return a Canon Bayer RAW mosaic.";
+            return std::nullopt;
+        }
+        if (dng && !data.rawdata.raw_image)
+        {
+            errorMessage = L"LibRaw did not return a DNG Bayer RAW mosaic.";
+            return std::nullopt;
+        }
+        if (dng && !adobeD500 && processor.adjust_to_raw_inset_crop(1) != 1)
+        {
+            errorMessage = L"Unable to apply the Pentax K-5 DNG default crop to the Bayer mosaic.";
+            return std::nullopt;
+        }
+        status = processor.dcraw_process();
+        if (status != LIBRAW_SUCCESS) return failed(L"processing", status);
+
+        LinearRawImage image;
+        int colors{}, bits{};
+        processor.get_mem_image_format(&image.width, &image.height, &colors, &bits);
+        const auto pixelCount = image.width > 0 && image.height > 0
+            ? static_cast<std::uint64_t>(image.width) * static_cast<std::uint64_t>(image.height) : 0;
+        if (colors != 3 || bits != 16 || pixelCount == 0 || pixelCount > kMaxLinearRawPixels)
+        {
+            errorMessage = L"LibRaw returned an unsupported linear RGB layout.";
+            return std::nullopt;
+        }
+
+        try
+        {
+            image.linearSrgbRgb16.resize(static_cast<std::size_t>(pixelCount) * 3);
+        }
+        catch (const std::bad_alloc&)
+        {
+            errorMessage = L"Unable to allocate the linear RAW RGB buffer.";
+            return std::nullopt;
+        }
+        const auto rowBytes = static_cast<int>(image.width * 3 * sizeof(std::uint16_t));
+        status = processor.copy_mem_image(image.linearSrgbRgb16.data(), rowBytes, 0);
+        if (status != LIBRAW_SUCCESS) return failed(L"RGB export", status);
+        return image;
+    }
+#endif
+
+    std::optional<LinearRawImage> DecodeLinearRaw(const browser::BrowserItem& item, std::wstring& errorMessage,
+                                                std::stop_token stop)
+    {
+        errorMessage.clear();
+#if defined(HYPERBROWSE_ENABLE_LIBRAW)
+        if (stop.stop_requested() || !IsLinearRawCandidate(item.fileType))
+        {
+            errorMessage = stop.stop_requested() ? L"Linear RAW decode was cancelled."
+                                                 : L"Linear RAW decode requires a supported NEF, DNG, CR2, CR3, or ARW.";
+            return std::nullopt;
+        }
+        if (!IsLibRawOutOfProcessEnabled()) return DecodeLinearRawInProcess(item, errorMessage, stop);
+
+        const auto outputPath = CreateTemporaryOutputPath(&errorMessage);
+        if (outputPath.empty()) return std::nullopt;
+        struct TemporaryHelperOutput
+        {
+            const std::wstring& path;
+            ~TemporaryHelperOutput()
+            {
+                if (!DeleteFileW(path.c_str()))
+                    hyperbrowse::util::IncrementCounter(L"viewer.decode.raw.helper.cleanup_failures");
+            }
+        } temporaryOutput{outputPath};
+        const LibRawHelperInvocation invocation{LibRawHelperMode::LinearRgb16, item.filePath, outputPath, 0, 0};
+        if (!RunLibRawHelperProcess(invocation, kRawHelperFullImageTimeoutMs, &errorMessage, stop)) return std::nullopt;
+        if (stop.stop_requested())
+        {
+            errorMessage = L"Linear RAW decode was cancelled.";
+            return std::nullopt;
+        }
+        LinearRawImage image;
+        if (!ReadLinearRawHelperPayload(outputPath, image, &errorMessage)) return std::nullopt;
+        return image;
+#else
+        (void)item;
+        (void)stop;
+        errorMessage = L"This build does not include LibRaw support.";
+        return std::nullopt;
+#endif
     }
 }

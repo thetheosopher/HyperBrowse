@@ -1,13 +1,16 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "browser/BrowserModel.h"
 #include "cache/ThumbnailCache.h"
+#include "decode/LinearRawImage.h"
 
 namespace hyperbrowse::decode
 {
@@ -30,6 +33,7 @@ namespace hyperbrowse::decode
     {
         Thumbnail = 0,
         FullImage = 1,
+        LinearRgb16 = 2,
     };
 
     struct LibRawHelperInvocation
@@ -48,6 +52,7 @@ namespace hyperbrowse::decode
     bool IsLibRawBuildEnabled();
     void SetLibRawOutOfProcessEnabled(bool enabled);
     bool IsLibRawOutOfProcessEnabled();
+    std::uint64_t LibRawHelperPreferenceGeneration();
     std::wstring DescribeRawDecodingState();
 
     void SetNvJpegAccelerationEnabled(bool enabled);
@@ -75,4 +80,10 @@ namespace hyperbrowse::decode
         std::vector<ThumbnailDecodeFailureKind>* failureKinds = nullptr);
     std::shared_ptr<const cache::CachedThumbnail> DecodeFullImage(const browser::BrowserItem& item,
                                                                   std::wstring* errorMessage);
+    std::shared_ptr<const cache::CachedThumbnail> DecodeViewerFullImage(const browser::BrowserItem& item,
+                                                                        std::wstring* errorMessage);
+
+    bool IsLinearRawCandidate(std::wstring_view fileType);
+    std::optional<LinearRawImage> DecodeLinearRaw(const browser::BrowserItem& item, std::wstring& errorMessage,
+                                                std::stop_token stop = {});
 }

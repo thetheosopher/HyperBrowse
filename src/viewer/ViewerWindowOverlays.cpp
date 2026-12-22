@@ -182,7 +182,7 @@ namespace hyperbrowse::viewer
             MeasureOverlaySizes(viewport, dpi, infoOverlayTextSize_), MulDiv(16, dpi, 96), MulDiv(10, dpi, 96));
     }
 
-    std::wstring ViewerWindow::OverlayPaneText(OverlayPane pane, int width, int height, int zoom) const
+    std::wstring ViewerWindow::OverlayPaneText(OverlayPane pane, int width, int height, int zoom, bool presentingRawHdr) const
     {
         const int index = OverlayImageIndex();
         const auto* item = index >= 0 && index < static_cast<int>(items_.size())
@@ -198,7 +198,8 @@ namespace hyperbrowse::viewer
             return text;
         }
         case OverlayPane::ImageStatus:
-            return std::to_wstring(width) + L" x " + std::to_wstring(height) + L"  |  "
+            return (rawHdr_ ? std::wstring(presentingRawHdr ? L"RAW HDR  |  " : L"SDR  |  ") : std::wstring{})
+                + std::to_wstring(width) + L" x " + std::to_wstring(height) + L"  |  "
                 + std::to_wstring(zoom) + L"%  |  "
                 + (zoomMode_ == ZoomMode::Fit ? L"Fit" : zoomMode_ == ZoomMode::FitWidth ? L"Fit Width"
                     : zoomMode_ == ZoomMode::FitHeight ? L"Fit Height" : L"Custom");

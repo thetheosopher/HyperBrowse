@@ -1011,6 +1011,7 @@ namespace hyperbrowse::ui
         bool thumbnailDetailsVisible_{true};
         bool performanceHudEnabled_{};
         bool colorManagementEnabled_{true};
+        bool viewerRawHdrEnabled_{};
         UINT slideshowIntervalMs_{3000};
         viewer::TransitionStyle slideshowTransitionStyle_{};
         UINT slideshowTransitionDurationMs_{350};

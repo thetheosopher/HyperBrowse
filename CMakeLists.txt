@@ -245,6 +245,8 @@ add_library(HyperBrowseCore STATIC
     src/ui/ViewerSettingsPersistence.cpp
     src/util/Diagnostics.cpp
     src/util/Log.cpp
+    src/viewer/ViewerHdrProbe.cpp
+    src/viewer/ViewerRawHdr.cpp
     src/viewer/ViewerWindow.cpp
     src/viewer/ViewerOverlay.cpp
     src/viewer/ViewerOverlayDialog.cpp
@@ -273,6 +275,8 @@ target_link_libraries(HyperBrowseCore PUBLIC
     d2d1
     d3d11
     dwrite
+    dxgi
+    dxguid
     mscms
     msimg32
     oleacc

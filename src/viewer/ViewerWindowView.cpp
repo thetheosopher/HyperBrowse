@@ -685,7 +685,7 @@ namespace hyperbrowse::viewer
 
         if (!fullScreen_)
         {
-            SetFullScreen(true);
+            SetFullScreen(true, MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST));
             return;
         }
 

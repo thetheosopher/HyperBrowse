@@ -91,6 +91,7 @@ namespace hyperbrowse::ui::dialog_detail
         PersistentCacheCapacityAutomatic,
         TrimPersistentCache,
         ConfigureOverlays,
+        ViewerRawHdr,
         Count,
     };
 
@@ -357,6 +358,7 @@ namespace hyperbrowse::ui::dialog_detail
         std::size_t metadataCacheCapacityOverrideEntries{};
         std::size_t persistentThumbnailCacheCapacityOverrideBytes{};
         bool useSlideshowTransition{};
+        bool viewerRawHdrEnabled{};
         bool infoOverlaysVisible{};
         bool windowedFullMetadataVisible{};
         bool fullScreenFullMetadataVisible{};

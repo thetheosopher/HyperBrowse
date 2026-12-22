@@ -1,4 +1,6 @@
 #include "viewer/ViewerWindowInternal.h"
+#include "viewer/ViewerHdrProbe.h"
+#include "viewer/ViewerRawHdr.h"
 
 namespace
 {
@@ -56,7 +58,13 @@ namespace hyperbrowse::viewer
         }
         if (message == WM_TIMER && wParam == services::DisplayColorService::kProfilePollTimer)
         {
-            if (!IsIconic(hwnd_)) RefreshColorProfile(true);
+            if (!IsIconic(hwnd_))
+            {
+                RefreshColorProfile(true);
+                if (hdrProbe_ && (hdrProbe_->RefreshOutput(hwnd_, true) || hdrProbe_->NeedsPresent()
+                                 || (rawHdr_ && rawHdr_->NeedsRefresh())))
+                    RequestRepaint();
+            }
             return 0;
         }
         switch (message)
@@ -74,6 +82,7 @@ namespace hyperbrowse::viewer
         case WM_SIZE:
             if (wParam == SIZE_MINIMIZED)
             {
+                if (hdrProbe_) hdrProbe_->Suspend();
                 ReleaseD2DResources();
                 return 0;
             }
@@ -90,6 +99,7 @@ namespace hyperbrowse::viewer
                          SWP_NOZORDER | SWP_NOACTIVATE);
             RebuildD2DTextFormats();
             RefreshColorProfile(true);
+            if (hdrProbe_) hdrProbe_->RefreshOutput(hwnd_, true);
             RequestRepaint();
             return 0;
         }
@@ -98,9 +108,11 @@ namespace hyperbrowse::viewer
             return 0;
         case WM_WINDOWPOSCHANGED:
             RefreshColorProfile();
+            if (hdrProbe_ && !IsIconic(hwnd_) && hdrProbe_->RefreshOutput(hwnd_)) RequestRepaint();
             break;
         case WM_SETTINGCHANGE:
             RefreshColorProfile(true);
+            if (hdrProbe_ && !IsIconic(hwnd_)) hdrProbe_->RefreshOutput(hwnd_, true);
             SetDarkTheme(darkTheme_);
             return 0;
         case WM_SYSCOLORCHANGE:
@@ -824,8 +836,19 @@ namespace hyperbrowse::viewer
             return HandleMetadataReadyMessage(lParam);
         case kHistogramReadyMessage:
             return HandleHistogramReadyMessage(lParam);
+        case kViewerRawHdrReadyMessage:
+            if (rawHdr_) RequestRepaint();
+            return 0;
         case WM_PAINT:
         {
+            if (hdrProbe_ && PaintHdrFrame())
+            {
+                PAINTSTRUCT paintStruct{};
+                BeginPaint(hwnd_, &paintStruct);
+                EndPaint(hwnd_, &paintStruct);
+                if (d2dRenderTarget_) ReleaseD2DResources();
+                return 0;
+            }
             EnsureD2DRenderTarget();
 
             if (d2dRenderTarget_)
@@ -2387,6 +2410,8 @@ namespace hyperbrowse::viewer
             {
                 ReleaseCapture();
             }
+            if (hdrProbe_) hdrProbe_->Reset();
+            if (rawHdr_) rawHdr_->Reset();
             ReleaseD2DResources();
             asyncState_->targetWindow.store(nullptr, std::memory_order_release);
             fullScreen_ = false;
