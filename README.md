@@ -23,7 +23,7 @@ The reproducible screenshot image set is documented in
 - Native Win32 desktop application built with CMake and modern C++20.
 - Direct2D and DirectWrite rendering in the browser and viewer, with per-monitor DPI awareness v2.
 - Default-on SDR color-managed thumbnails, viewer, and all compare tiles use each window's monitor profile. **View > Color Management** is a persisted opt-out; unavailable profiles or transforms preserve existing pixels.
-- Opt-in **RAW HDR** in **Tools > Settings > Viewer** for Nikon D500 and D7000 14-bit lossless-compressed NEF, native Pentax K-5 14-bit Bayer DNG 1.1, Nikon D500 lossless Bayer DNG 1.7 from Adobe DNG Converter 17.1 for Windows, Canon EOS 7D full-resolution 14-bit Bayer CR2, Canon EOS R6 full-resolution 14-bit RAW CR3 (not C-RAW or crop mode), and Sony a7S III full-resolution uncompressed 14-bit Bayer ARW. It requires a LibRaw-enabled build and active Windows HDR, and keeps the SDR image available.
+- Opt-in **RAW HDR** in **Tools > Settings > Viewer** for LibRaw-supported Nikon NEF/NRW, Canon CR2/CR3, Sony ARW, and compatible Bayer DNG conversions, plus native Pentax K-5 DNG. Camera and recording-mode coverage beyond the tested samples is best-effort, not a guarantee of HDR color or highlight accuracy. It requires a LibRaw-enabled build and active Windows HDR, and keeps the SDR image available on failure.
 - Tools > Diagnostics > Snapshot separates HEIC/JPEG XL extension recognition, WIC decoder readiness, and observed thumbnail/full-image results; discovery never installs codecs or guarantees file compatibility.
 - Asynchronous folder enumeration, folder tree loading, metadata extraction, folder watching, and thumbnail scheduling.
 - NEF/NRW XMP sidecars for ratings (including Reject), tags/keywords, color labels, and descriptive fields; Pick remains local to HyperBrowse.
@@ -48,11 +48,14 @@ The reproducible screenshot image set is documented in
 
 ## What's New In 2.9.0
 
-This release adds opt-in RAW HDR viewing for selected cameras and formats on
-HDR-enabled Windows displays, with an SDR fallback.
+This release adds opt-in RAW HDR viewing on HDR-enabled Windows displays,
+with an SDR fallback.
 
-- View qualified Nikon NEF, Pentax and Adobe DNG, Canon CR2/CR3, and Sony ARW
-  files in HDR using a LibRaw-enabled build.
+- Attempt HDR viewing for LibRaw-supported Nikon NEF/NRW, Canon CR2/CR3,
+  Sony ARW, and compatible Bayer DNG conversions, plus native Pentax K-5 DNG.
+  Camera models and recording modes beyond tested samples are best-effort.
+- Allow up to 100-megapixel RAW images with an adaptive memory budget;
+  unsupported layouts or insufficient memory fall back to SDR.
 - Inspect HDR RGB and luminance distributions in the viewer histogram; the
   viewer retains its SDR image when HDR is unavailable.
 
@@ -524,8 +527,9 @@ Release **2.0.0** expanded HyperBrowse from a fast image browser into a more com
 
 ### 2.9.0
 
-- Added opt-in RAW HDR viewing for selected cameras on HDR-enabled displays,
-  with SDR fallback and HDR RGB and luminance histogram traces.
+- Added opt-in RAW HDR viewing for compatible Nikon, Canon, Sony, and Pentax
+  RAW files on HDR-enabled displays, with SDR fallback and HDR RGB and
+  luminance histogram traces. Untested models and modes are best-effort.
 
 ### 2.8.1
 

@@ -31,12 +31,13 @@ namespace hyperbrowse::viewer
         std::vector<std::uint16_t> scRgbRgba16f;
         HistogramBins luminanceHistogram{};
         std::array<HistogramBins, 3> rgbHistograms{};
+        std::uint64_t memoryBudgetBytes{};
         int width{};
         int height{};
     };
 
     bool ViewerRawHdrFitsBudget(std::uint64_t imagePixels, std::uint64_t viewportPixels,
-                                bool expandHighlights = false) noexcept;
+                                std::uint64_t budgetBytes, bool expandHighlights = false) noexcept;
 
     class ViewerRawHdr
     {

@@ -29,6 +29,7 @@
 #include "decode/WicDecodeHelpers.h"
 #include "decode/WicThumbnailDecoder.h"
 #include "util/Diagnostics.h"
+#include "util/ResourceSizing.h"
 
 namespace fs = std::filesystem;
 
@@ -1010,33 +1011,15 @@ namespace
 #endif
     }
 
-    bool IsQualifiedAdobeD500Dng(LibRaw& processor)
+    bool IsCameraBayerDng(const LibRaw& processor)
     {
         const auto& data = processor.imgdata;
-        const auto& sizes = data.sizes;
-        const auto& crop = sizes.raw_inset_crops[0];
-        const auto& levels = data.color.dng_levels;
-        constexpr unsigned kDngVersion17 = 0x01070000;
-        constexpr unsigned kD500BayerPattern = 0xb4b4b4b4;
-        constexpr unsigned kNikonLosslessCompression = 3;
-        if (data.idata.maker_index != LIBRAW_CAMERAMAKER_Nikon || std::string_view(data.idata.normalized_model) != "D500"
-            || std::string_view(data.idata.software) != "Adobe DNG Converter 17.1 (Windows)"
-            || data.idata.dng_version != kDngVersion17 || data.idata.raw_count != 1
-            || data.idata.filters != kD500BayerPattern || data.idata.colors != 3 || data.color.raw_bps != 16
-            || data.makernotes.nikon.NEFCompression != kNikonLosslessCompression || levels.dng_whitelevel[0] != 15520
-            || sizes.raw_width != 5600 || sizes.raw_height != 3728
-            || sizes.left_margin != 0 || sizes.top_margin != 0 || sizes.width != 5600 || sizes.height != 3728
-            || crop.cleft != 16 || crop.ctop != 8 || crop.cwidth != 5568 || crop.cheight != 3712)
-        {
-            return false;
-        }
-        if (std::ranges::any_of(levels.rawopcodes, [](const auto& opcode) { return opcode.len != 0; }))
-        {
-            return false;
-        }
-        libraw_decoder_info_t decoder{};
-        return processor.get_decoder_info(&decoder) == LIBRAW_SUCCESS && decoder.decoder_name
-            && std::string_view(decoder.decoder_name) == "lossless_dng_load_raw()";
+        const auto maker = data.idata.maker_index;
+        return data.idata.dng_version != 0
+            && (maker == LIBRAW_CAMERAMAKER_Nikon || maker == LIBRAW_CAMERAMAKER_Canon
+                || maker == LIBRAW_CAMERAMAKER_Sony)
+            && data.idata.raw_count > 0 && data.idata.colors == 3 && data.idata.filters > 1000
+            && std::ranges::none_of(data.color.dng_levels.rawopcodes, [](const auto& opcode) { return opcode.len != 0; });
     }
 
     std::shared_ptr<const hyperbrowse::cache::CachedThumbnail> BuildCachedThumbnailFromProcessedImage(const libraw_processed_image_t* image,
@@ -1916,7 +1899,7 @@ namespace hyperbrowse::decode
                 auto processor = std::make_unique<LibRaw>();
                 const int result = OpenRawFile(*processor, item.filePath);
                 if (result == LIBRAW_SUCCESS)
-                    useDngMosaic = IsQualifiedAdobeD500Dng(*processor);
+                    useDngMosaic = IsCameraBayerDng(*processor);
                 else
                     util::IncrementCounter(L"viewer.decode.dng.qualification_metadata_failures");
             }
@@ -1985,7 +1968,7 @@ namespace hyperbrowse::decode
     bool IsLinearRawCandidate(std::wstring_view fileType)
     {
         const auto type = NormalizeFileType(fileType);
-        return type == L"nef" || type == L"dng" || type == L"cr2" || type == L"cr3" || type == L"arw";
+        return type == L"nef" || type == L"nrw" || type == L"dng" || type == L"cr2" || type == L"cr3" || type == L"arw";
     }
 
 #if defined(HYPERBROWSE_ENABLE_LIBRAW)
@@ -1993,9 +1976,9 @@ namespace hyperbrowse::decode
                                                                 std::stop_token stop)
     {
         const auto type = NormalizeFileType(item.fileType);
-        if (type != L"nef" && type != L"dng" && type != L"cr2" && type != L"cr3" && type != L"arw")
+        if (!IsLinearRawCandidate(type))
         {
-            errorMessage = L"Linear RAW decode requires a supported NEF, DNG, CR2, CR3, or ARW.";
+            errorMessage = L"Linear RAW decode requires a supported NEF, NRW, DNG, CR2, CR3, or ARW.";
             return std::nullopt;
         }
         LibRaw processor;
@@ -2013,71 +1996,29 @@ namespace hyperbrowse::decode
 
         const auto& data = processor.imgdata;
         const std::string_view model(data.idata.normalized_model);
-        constexpr unsigned kNikonLosslessCompression = 3;
         constexpr unsigned kDngVersion11 = 0x01010000;
         constexpr unsigned kPentaxK5BayerPattern = 0x1e1e1e1e;
-        constexpr unsigned kCanon7DBayerPattern = 0x4b4b4b4b;
-        constexpr unsigned kCanonR6BayerPattern = 0xb4b4b4b4;
-        constexpr unsigned kSonyA7S3BayerPattern = 0xb4b4b4b4;
-        constexpr short kCanonFullRawQuality = 4;
-        constexpr unsigned kSonyUncompressed14Bit = 0;
         const bool dng = type == L"dng";
-        const bool cr2 = type == L"cr2";
-        const bool cr3 = type == L"cr3";
-        const bool arw = type == L"arw";
-        const bool adobeD500 = dng && IsQualifiedAdobeD500Dng(processor);
-        bool qualified;
-        if (dng)
-        {
-            qualified = adobeD500 || (data.idata.maker_index == LIBRAW_CAMERAMAKER_Pentax && model == "K-5"
+        const bool pentaxK5 = dng && data.idata.maker_index == LIBRAW_CAMERAMAKER_Pentax && model == "K-5"
                 && data.idata.dng_version == kDngVersion11 && data.idata.raw_count == 1
                 && data.idata.filters == kPentaxK5BayerPattern && data.idata.colors == 3
-                && std::string_view(data.idata.software).starts_with("K-5 Ver "));
-        }
-        else if (cr2)
+                && data.color.raw_bps == 14 && std::string_view(data.idata.software).starts_with("K-5 Ver ");
+        const bool nativeCamera = data.idata.dng_version == 0 && data.idata.raw_count > 0
+            && (((type == L"nef" || type == L"nrw") && data.idata.maker_index == LIBRAW_CAMERAMAKER_Nikon)
+                || ((type == L"cr2" || type == L"cr3") && data.idata.maker_index == LIBRAW_CAMERAMAKER_Canon)
+                || (type == L"arw" && data.idata.maker_index == LIBRAW_CAMERAMAKER_Sony))
+            && ((data.idata.colors == 3 && data.idata.filters > 1000) || processor.is_sraw());
+        if (!(nativeCamera || pentaxK5 || (dng && IsCameraBayerDng(processor))))
         {
-            qualified = data.idata.maker_index == LIBRAW_CAMERAMAKER_Canon && model == "EOS 7D"
-                && data.idata.dng_version == 0 && data.idata.raw_count == 1
-                && data.idata.filters == kCanon7DBayerPattern && data.idata.colors == 3
-                && !processor.is_sraw();
-        }
-        else if (cr3)
-        {
-            qualified = data.idata.maker_index == LIBRAW_CAMERAMAKER_Canon && model == "EOS R6"
-                && data.idata.dng_version == 0 && data.idata.raw_count == 1
-                && data.idata.filters == kCanonR6BayerPattern && data.idata.colors == 3
-                && data.makernotes.canon.Quality == kCanonFullRawQuality
-                && data.sizes.raw_width == 5568 && data.sizes.raw_height == 3708;
-        }
-        else if (arw)
-        {
-            qualified = data.idata.maker_index == LIBRAW_CAMERAMAKER_Sony && model == "ILCE-7SM3"
-                && data.idata.dng_version == 0 && data.idata.raw_count == 1
-                && data.idata.filters == kSonyA7S3BayerPattern && data.idata.colors == 3
-                && data.makernotes.sony.SonyRawFileType == kSonyUncompressed14Bit
-                && data.sizes.raw_width == 4288 && data.sizes.raw_height == 2848;
-        }
-        else
-        {
-            qualified = data.idata.maker_index == LIBRAW_CAMERAMAKER_Nikon && (model == "D500" || model == "D7000")
-                && data.idata.dng_version == 0 && data.makernotes.nikon.NEFCompression == kNikonLosslessCompression;
-        }
-        if (!qualified || (!adobeD500 && data.color.raw_bps != 14))
-        {
-            errorMessage = dng
-                ? L"Linear RAW decode requires a camera-native Pentax K-5 14-bit Bayer DNG 1.1 or a supported "
-                  L"Adobe DNG Converter 17.1 Nikon D500 lossless Bayer DNG."
-                : cr2 ? L"Linear RAW decode requires a Canon EOS 7D full-resolution 14-bit Bayer CR2."
-                : cr3 ? L"Linear RAW decode requires a Canon EOS R6 full-resolution 14-bit RAW CR3, not C-RAW or crop mode."
-                : arw ? L"Linear RAW decode requires a Sony a7S III full-resolution uncompressed 14-bit Bayer ARW."
-                : L"Linear RAW decode requires a Nikon D500 or D7000 14-bit lossless-compressed NEF.";
+            errorMessage = L"RAW HDR does not support this camera or RAW layout; DNG processing opcodes and non-Bayer DNGs require SDR.";
             return std::nullopt;
         }
 
         const std::uint64_t rawPixels = std::uint64_t{data.sizes.raw_width} * data.sizes.raw_height;
-        if (rawPixels == 0 || rawPixels > kMaxLinearRawPixels)
+        const auto budget = RawHdrBudget(util::QueryMemorySnapshot().availablePhysicalBytes);
+        if (!RawHdrFitsBudget(rawPixels, 1, budget))
         {
-            errorMessage = L"Unsupported RAW dimensions for linear RAW decode.";
+            errorMessage = L"RAW HDR dimensions exceed the available memory budget.";
             return std::nullopt;
         }
 
@@ -2094,18 +2035,13 @@ namespace hyperbrowse::decode
 
         status = processor.unpack();
         if (status != LIBRAW_SUCCESS) return failed(L"unpack", status);
-        if ((cr2 || cr3 || arw) && !data.rawdata.raw_image)
+        if (!data.rawdata.raw_image && !(processor.is_sraw()
+            && (data.rawdata.color3_image || data.rawdata.color4_image)))
         {
-            errorMessage = arw ? L"LibRaw did not return a Sony Bayer RAW mosaic."
-                               : L"LibRaw did not return a Canon Bayer RAW mosaic.";
+            errorMessage = L"LibRaw did not return a supported RAW pixel layout.";
             return std::nullopt;
         }
-        if (dng && !data.rawdata.raw_image)
-        {
-            errorMessage = L"LibRaw did not return a DNG Bayer RAW mosaic.";
-            return std::nullopt;
-        }
-        if (dng && !adobeD500 && processor.adjust_to_raw_inset_crop(1) != 1)
+        if (pentaxK5 && processor.adjust_to_raw_inset_crop(1) != 1)
         {
             errorMessage = L"Unable to apply the Pentax K-5 DNG default crop to the Bayer mosaic.";
             return std::nullopt;
@@ -2148,7 +2084,7 @@ namespace hyperbrowse::decode
         if (stop.stop_requested() || !IsLinearRawCandidate(item.fileType))
         {
             errorMessage = stop.stop_requested() ? L"Linear RAW decode was cancelled."
-                                                 : L"Linear RAW decode requires a supported NEF, DNG, CR2, CR3, or ARW.";
+                                                 : L"Linear RAW decode requires a supported NEF, NRW, DNG, CR2, CR3, or ARW.";
             return std::nullopt;
         }
         if (!IsLibRawOutOfProcessEnabled()) return DecodeLinearRawInProcess(item, errorMessage, stop);

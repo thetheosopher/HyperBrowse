@@ -124,6 +124,10 @@ int main(int argc, char* argv[])
         {
             RunViewerRawSdrBaseline(instance, hwnd);
         }
+        else if (selectedScenario == "--viewer-generic-raw-hdr")
+        {
+            RunViewerGenericRawHdrScenario(instance, hwnd);
+        }
         else if (selectedScenario == "--viewer-raw-hdr-pilot" || selectedScenario == "--viewer-d7000-raw-hdr-pilot"
                  || selectedScenario == "--viewer-pentax-k5-raw-hdr-pilot" || selectedScenario == "--viewer-canon-7d-raw-hdr-pilot"
                  || selectedScenario == "--viewer-canon-r6-raw-hdr-pilot" || selectedScenario == "--viewer-sony-a7s3-raw-hdr-pilot"

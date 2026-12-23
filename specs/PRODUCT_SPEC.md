@@ -334,22 +334,21 @@ Support:
 - **Tools > Settings > Viewer > Enable RAW HDR** is
   off by default, stored per user, and unavailable without LibRaw. It applies
   to open and new viewers. It requires active Windows HDR on that viewer's
-  display and one of the following: Nikon D500 or D7000 14-bit
-  lossless-compressed NEF, camera-native Pentax K-5 14-bit Bayer DNG 1.1,
-  Nikon D500 lossless Bayer DNG 1.7 from Adobe DNG Converter 17.1 for Windows,
-  Canon EOS 7D full-resolution 14-bit Bayer CR2, Canon EOS R6
-  full-resolution 14-bit RAW CR3, or Sony a7S III (ILCE-7SM3)
-  full-resolution uncompressed 14-bit Bayer ARW. Pentax uses the DNG default
-  crop before orientation; Canon and Sony use the active image without the
-  smaller inset crop. For DNG, CR2, CR3, and ARW, the HDR frame must match
-  the SDR preview's oriented source dimensions. Canon mRAW, sRAW, C-RAW,
-  EOS R6 crop mode, compressed Sony ARW, other Sony bodies, and other
-  unqualified RAW variants stay in SDR.
-- For the qualified Adobe DNGs, a LibRaw-enabled viewer decodes SDR and HDR
-  from the same full-resolution active Bayer image rather than treating an
-  embedded JPEG as the full image. The full-resolution SDR decode also
-  applies with RAW HDR off. Other DNGs, browser thumbnails, and export
-  workflows retain their existing decode behavior.
+  display. It attempts LibRaw-supported Nikon NEF/NRW, Canon CR2/CR3, and
+  Sony ARW, including compressed and reduced-resolution modes, plus Bayer DNG
+  conversions from those makers and camera-native Pentax K-5 14-bit Bayer
+  DNG 1.1. Support beyond tested samples is best-effort; HDR color and
+  highlight accuracy are not guaranteed. Unsupported RAW layouts, linear
+  DNGs, and Nikon, Canon, or Sony DNGs with recognized processing opcodes
+  remain SDR. Pentax uses
+  its DNG default crop; the other supported DNGs use LibRaw's active image.
+  DNG, CR2, CR3, and ARW HDR frames must match the SDR preview's oriented
+  source dimensions.
+- For compatible Nikon, Canon, and Sony Bayer DNGs, a LibRaw-enabled viewer
+  attempts full-resolution SDR decoding even with RAW HDR off rather than
+  treating an embedded JPEG as the full image. The rendition can differ from
+  the preview or editor adjustments. Other DNGs, browser thumbnails, and
+  export workflows retain their existing decode behavior.
 - The single-image viewer shows its normal SDR rendition first. The HDR
   worker prepares linear RGB independently of the SDR color-management
   setting, honors the out-of-process RAW preference, and rejects stale work.
@@ -365,8 +364,9 @@ Support:
   unchanged and applies the same gain to all RGB channels. If expansion
   would exceed the memory budget, the viewer keeps
   reference HDR and logs the reason. Monitor changes reuse the prepared
-  image when available. RAW HDR budgets one high-precision
-  image at a time and does not store HDR pixels in shared or persistent
+  image when available. RAW HDR permits up to 100 megapixels, budgets at most
+  half of available physical memory and 4 GiB for one high-precision image,
+  and does not store HDR pixels in shared or persistent
   thumbnail caches. Browser thumbnails, compare, and slideshow remain SDR.
 - The **Image status** overlay identifies `RAW HDR` or `SDR` when enabled.
   Unsupported inputs, inactive HDR, and decode, memory, or presentation

@@ -1035,6 +1035,7 @@ namespace hyperbrowse::tests::smoke
             {1, 1, 1}, {3, 3, 3}, {5, 5, 5}, {6.25f, 6.25f, 6.25f}, {7.5f, 7.5f, 7.5f}, {7, 4, 2}
         }};
         auto photo = std::make_shared<ViewerRawHdrFrame>();
+        photo->memoryBudgetBytes = 1024ULL * 1024 * 1024;
         photo->width = photoSize.cx;
         photo->height = photoSize.cy;
         for (int y = 0; y < photo->height; ++y)
@@ -1136,6 +1137,44 @@ namespace hyperbrowse::tests::smoke
         std::cout << "F11 kept the viewer on its current output and restored its windowed bounds.\n";
     }
 
+    void RunViewerGenericRawHdrScenario(HINSTANCE instance, HWND ownerWindow)
+    {
+        using namespace hyperbrowse::viewer;
+        using Access = ViewerOverlayTestAccess;
+        HMONITOR hdr{};
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM data) -> BOOL
+        {
+            float scale{};
+            if (QueryViewerHdrOutput(monitor, scale) == S_OK)
+            {
+                *reinterpret_cast<HMONITOR*>(data) = monitor;
+                return FALSE;
+            }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&hdr));
+        Expect(hdr != nullptr, "The generic RAW HDR viewer check needs an active HDR output");
+        const auto root = RawHdrFixtureDirectory(L"HYPERBROWSE_GENERIC_RAW_HDR_FIXTURES");
+        for (const auto* filename : {L"Nikon-D7000-12bit-compressed.NEF", L"Canon-7D-mraw.CR2", L"Canon-R6-craw.CR3",
+                                     L"Sony-a7SIII-compressed.ARW", L"Canon-5D-converted.DNG", L"Canon-5D-oriented.DNG",
+                                     L"Sony-a7RIV-61MP.ARW"})
+        {
+            auto item = hyperbrowse::browser::BuildBrowserItemFromPath(root / filename);
+            ViewerWindow viewer(instance);
+            viewer.SetRawHdrEnabled(true);
+            Expect(viewer.Open(ownerWindow, {item}, 0, true, hdr),
+                   "Could not open generic RAW HDR viewer for " + Utf8FromWide(filename));
+            const bool ready = PumpMessagesUntil([&]
+            {
+                return Access::RawHdrFrame(viewer) || Access::RawHdrAttemptFinished(viewer);
+            }, 60000);
+            Expect(ready && Access::RawHdrFrame(viewer)
+                       && IsWindowVisible(FindWindowExW(viewer.Hwnd(), nullptr, L"HyperBrowseViewerHdrProbe", nullptr)),
+                   "Generic RAW HDR did not present " + Utf8FromWide(filename));
+            SendMessageW(viewer.Hwnd(), WM_CLOSE, 0, 0);
+            Expect(!viewer.IsOpen(), "Generic RAW HDR viewer did not close");
+        }
+    }
+
     void RunViewerRawHdrPilotScenario(HINSTANCE instance, HWND ownerWindow, RawHdrPilotFixture camera)
     {
         using namespace hyperbrowse::viewer;
@@ -1188,9 +1227,11 @@ namespace hyperbrowse::tests::smoke
         const auto bright = d500 ? fixture(L"HYPERBROWSE_D500_HDR_HIGHLIGHTS")
             : adobeD500 ? fixture(L"HYPERBROWSE_ADOBE_D500_HDR_HIGHLIGHTS")
             : hyperbrowse::browser::BuildBrowserItemFromPath(root / (sonyA7S3 ? L"Sony-a7SIII-highlights.ARW" : input.original));
-        const auto control = !d500
-            ? hyperbrowse::browser::BuildBrowserItemFromPath(root / input.fallback)
-            : fixture(L"HYPERBROWSE_D500_HDR_CONTROL");
+        TempFolder fallbackFolder(L"HyperBrowseHdrFallback");
+        const auto fallbackPath = fallbackFolder.Root() / L"fallback.jpg";
+        WriteTestImage(fallbackPath, TestImageFormat::Jpeg, 64, 32, 6);
+        const auto control = !d500 ? hyperbrowse::browser::BuildBrowserItemFromPath(fallbackPath)
+                                   : fixture(L"HYPERBROWSE_D500_HDR_CONTROL");
         std::vector items{bright};
         if (canon7d) items.push_back(hyperbrowse::browser::BuildBrowserItemFromPath(root / L"Canon-7D-second.CR2"));
         items.push_back(control);
@@ -1469,7 +1510,7 @@ namespace hyperbrowse::tests::smoke
         {
             Expect(PumpMessagesUntil([&] { return Access::PaintedImage(viewer, fallbackIndex) && Access::RawHdrAttemptFinished(viewer); }, 40000)
                        && !visibleHdr() && !Access::RawHdrFrame(viewer),
-                   "The unqualified RAW variant did not remain in SDR on the HDR display");
+                   "The unsupported JPEG did not remain in SDR on the HDR display");
         }
         else
         {

@@ -371,7 +371,8 @@ namespace hyperbrowse::viewer
         ComPtr<ID2D1Image> mapped;
         const bool expandHighlights = peakNits > kRawHdrReferencePeakNits;
         const bool expansionOverBudget = expandHighlights && !ViewerRawHdrFitsBudget(
-            static_cast<std::uint64_t>(frame->width) * frame->height, static_cast<std::uint64_t>(size.cx) * size.cy, true);
+            static_cast<std::uint64_t>(frame->width) * frame->height, static_cast<std::uint64_t>(size.cx) * size.cy,
+            frame->memoryBudgetBytes, true);
         if (expansionOverBudget && !highlightExpansionOverBudget_)
             util::LogInfo(L"Viewer RAW HDR highlight expansion exceeds the memory budget; using the 600-nit reference.");
         highlightExpansionOverBudget_ = expansionOverBudget;

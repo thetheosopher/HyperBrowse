@@ -2,6 +2,7 @@
 #include "smoke_scenarios.h"
 #include "viewer/RawHdrToneCurve.h"
 #include "viewer/ViewerRawHdr.h"
+#include "util/ResourceSizing.h"
 #include "decode/RawHelperProtocol.h"
 
 namespace hyperbrowse::tests::smoke
@@ -565,12 +566,16 @@ namespace hyperbrowse::tests::smoke
                "The HDR shoulder slope should join the linear segment smoothly");
         Expect(example->MapToNits(0.25) < example->MapToNits(0.5) && example->MapToNits(0.5) < peakNits,
                "The HDR shoulder clipped or flattened distinct highlights");
-        Expect(hyperbrowse::viewer::ViewerRawHdrFitsBudget(kMaxLinearRawPixels, 3840ULL * 2160)
-                   && !hyperbrowse::viewer::ViewerRawHdrFitsBudget(kMaxLinearRawPixels, 10000ULL * 10000),
-               "The RAW HDR allocation guard did not distinguish 4K from an over-budget viewport");
-        Expect(hyperbrowse::viewer::ViewerRawHdrFitsBudget(5496ULL * 3670, 3840ULL * 2160, true)
-                   && !hyperbrowse::viewer::ViewerRawHdrFitsBudget(kMaxLinearRawPixels, 3840ULL * 2160, true),
-               "The highlight expansion budget must admit the R6 at 4K without promising expansion for every RAW frame");
+        constexpr auto gib = 1024ULL * 1024 * 1024;
+        Expect(RawHdrBudget(8 * gib) == 4 * gib && RawHdrBudget(2 * gib) == gib,
+               "The RAW HDR budget did not account for available memory");
+        Expect(hyperbrowse::viewer::ViewerRawHdrFitsBudget(61'000'000, 3840ULL * 2160, 4 * gib)
+                   && !hyperbrowse::viewer::ViewerRawHdrFitsBudget(61'000'000, 3840ULL * 2160, gib)
+                   && !hyperbrowse::viewer::ViewerRawHdrFitsBudget(kMaxLinearRawPixels + 1, 1, 4 * gib),
+               "The RAW HDR budget did not guard high-resolution images");
+        Expect(hyperbrowse::viewer::ViewerRawHdrFitsBudget(5496ULL * 3670, 3840ULL * 2160, gib, true)
+                   && !hyperbrowse::viewer::ViewerRawHdrFitsBudget(24'000'000, 3840ULL * 2160, gib, true),
+               "The highlight expansion budget did not account for its extra surfaces");
 
         TempFolder helperFiles(L"LinearRawHelper");
         const auto payload = helperFiles.Root() / L"pixels.bin";
@@ -606,13 +611,65 @@ namespace hyperbrowse::tests::smoke
             ~RestoreHelper() { SetLibRawOutOfProcessEnabled(enabled); }
         } restore;
         SetLibRawOutOfProcessEnabled(false);
-        Expect(!DecodeLinearRaw(legacyItem, error) && error.find(L"14-bit lossless") != std::wstring::npos,
-               "The Nikon linear decode path accepted a legacy Nikon D1 NEF");
+        const auto legacyImage = DecodeLinearRaw(legacyItem, error);
+        Expect(legacyImage && !legacyImage->linearSrgbRgb16.empty(),
+               "The Nikon linear decode path rejected a previously unsupported Nikon D1 NEF: " + Utf8FromWide(error));
 #if defined(HYPERBROWSE_ENABLE_LIBRAW)
         const LibRawHelperInvocation legacyAsLinear{LibRawHelperMode::LinearRgb16, legacyNef.wstring(), payload.wstring(), 0, 0};
-        Expect(!RunLibRawHelperInvocation(legacyAsLinear, &error) && error.find(L"14-bit lossless") != std::wstring::npos,
-               "The linear helper mode fell through to legacy BGRA decoding");
+        Expect(RunLibRawHelperInvocation(legacyAsLinear, &error)
+                   && ReadLinearRawHelperPayload(payload.wstring(), received, &error)
+                   && received.width == legacyImage->width && received.height == legacyImage->height
+                   && received.linearSrgbRgb16 == legacyImage->linearSrgbRgb16,
+               "The linear helper did not match in-process Nikon D1 decoding: " + Utf8FromWide(error));
 #endif
+        const DWORD genericLength = GetEnvironmentVariableW(L"HYPERBROWSE_GENERIC_RAW_HDR_FIXTURES", nullptr, 0);
+        if (genericLength > 1)
+        {
+            std::wstring root(genericLength, L'\0');
+            Expect(GetEnvironmentVariableW(L"HYPERBROWSE_GENERIC_RAW_HDR_FIXTURES", root.data(), genericLength) == genericLength - 1,
+                   "Could not read the generic RAW HDR fixture directory");
+            root.resize(genericLength - 1);
+            for (const auto* filename : {L"Nikon-D7000-12bit-compressed.NEF", L"Canon-7D-mraw.CR2", L"Canon-R6-craw.CR3",
+                                         L"Sony-a7SIII-compressed.ARW", L"Canon-5D-converted.DNG", L"Canon-5D-oriented.DNG",
+                                         L"Sony-a7RIV-61MP.ARW"})
+            {
+                const auto item = hyperbrowse::browser::BuildBrowserItemFromPath(fs::path(root) / filename);
+                SetLibRawOutOfProcessEnabled(false);
+                if (std::wstring_view(filename) == L"Sony-a7RIV-61MP.ARW")
+                {
+                    struct RestoreMemorySnapshot
+                    {
+                        ~RestoreMemorySnapshot() { hyperbrowse::util::ClearMemorySnapshotOverrideForTests(); }
+                    } restoreMemory;
+                    hyperbrowse::util::SetMemorySnapshotOverrideForTests({gib, gib});
+                    Expect(!DecodeLinearRaw(item, error) && error.find(L"memory budget") != std::wstring::npos,
+                           "A high-resolution RAW image bypassed the low-memory fallback");
+                }
+                const auto image = DecodeLinearRaw(item, error);
+                Expect(image && !image->linearSrgbRgb16.empty(),
+                       "Generic RAW HDR decode failed for " + Utf8FromWide(filename) + ": " + Utf8FromWide(error));
+                if (std::wstring_view(filename) == L"Sony-a7RIV-61MP.ARW")
+                    Expect(static_cast<std::uint64_t>(image->width) * image->height > 60'000'000,
+                           "High-resolution RAW HDR fixture did not decode at its full resolution");
+                SetLibRawOutOfProcessEnabled(true);
+                const auto helper = DecodeLinearRaw(item, error);
+                Expect(helper && helper->width == image->width && helper->height == image->height
+                           && helper->linearSrgbRgb16 == image->linearSrgbRgb16,
+                       "Generic RAW HDR helper mismatch for " + Utf8FromWide(filename) + ": " + Utf8FromWide(error));
+                if (std::wstring_view(filename).ends_with(L".DNG"))
+                {
+                    const auto preview = DecodeViewerFullImage(item, &error);
+                    Expect(preview && preview->SourceWidth() == image->width && preview->SourceHeight() == image->height,
+                           "Converted DNG SDR and HDR dimensions differ: " + Utf8FromWide(error));
+                    if (std::wstring_view(filename) == L"Canon-5D-oriented.DNG")
+                        Expect(image->height > image->width, "Converted DNG orientation was not applied");
+                }
+            }
+            SetLibRawOutOfProcessEnabled(false);
+            const auto opcodes = hyperbrowse::browser::BuildBrowserItemFromPath(fs::path(root) / L"Canon-5D-opcodes.DNG");
+            Expect(!DecodeLinearRaw(opcodes, error) && error.find(L"opcodes") != std::wstring::npos,
+                   "A DNG with unsupported processing opcodes did not fall back");
+        }
         if (!qualifyFixtures) return;
 
         const auto readFixture = [&](const wchar_t* name)
@@ -735,31 +792,7 @@ namespace hyperbrowse::tests::smoke
         };
         if (camera == RawHdrPilotFixture::PentaxK5)
         {
-            reject(input.fallback, L"Pentax K-5 14-bit Bayer DNG");
-        }
-        else if (camera == RawHdrPilotFixture::Canon7D)
-        {
-            reject(input.fallback, L"Canon EOS 7D full-resolution");
-            reject(L"Canon-7D-sraw.CR2", L"Canon EOS 7D full-resolution");
-        }
-        else if (camera == RawHdrPilotFixture::CanonR6)
-        {
-            reject(input.fallback, L"Canon EOS R6 full-resolution");
-            reject(L"Canon-R6-crop.CR3", L"Canon EOS R6 full-resolution");
-        }
-        else if (camera == RawHdrPilotFixture::SonyA7S3)
-        {
-            reject(input.fallback, L"Sony a7S III full-resolution uncompressed");
-            reject(L"Sony-a9III-crop.ARW", L"Sony a7S III full-resolution uncompressed");
-        }
-        else if (adobeD500)
-        {
-            reject(input.fallback, L"Adobe DNG Converter 17.1 Nikon D500");
-        }
-        else
-        {
-            for (const auto* name : {L"Nikon-D7000-12bit-lossless.NEF", input.fallback, L"Nikon-D90-12bit-compressed.NEF"})
-                reject(name, L"14-bit lossless");
+            reject(input.fallback, L"does not support this camera");
         }
 
         const auto source = fixture(input.original);
@@ -803,8 +836,7 @@ namespace hyperbrowse::tests::smoke
                        && (!adobeD500 || (sdr->Width() == rotated->width && sdr->Height() == rotated->height)),
                    "SDR and HDR portrait crops differ");
         }
-        std::cout << input.label
-                  << " exact RGB16 helper parity, clockwise orientation and unsupported RAW variants passed.\n";
+        std::cout << input.label << " exact RGB16 helper parity and clockwise orientation passed.\n";
     }
 
     void RunRawDecoderScenario()

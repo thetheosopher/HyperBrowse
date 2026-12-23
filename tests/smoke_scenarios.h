@@ -46,6 +46,7 @@ namespace hyperbrowse::tests::smoke
     void RunViewerWindowScenario(HINSTANCE instance, HWND ownerWindow);
     void RunViewerRawSdrBaseline(HINSTANCE instance, HWND ownerWindow);
     void RunViewerRawHdrPilotScenario(HINSTANCE instance, HWND ownerWindow, RawHdrPilotFixture fixture);
+    void RunViewerGenericRawHdrScenario(HINSTANCE instance, HWND ownerWindow);
     void RunD500LinearRawScenario(bool qualifyFixtures);
     void RunExpandedLinearRawScenario(RawHdrPilotFixture fixture);
     void RunViewerHdrProbeScenario(HWND ownerWindow, bool hardware);

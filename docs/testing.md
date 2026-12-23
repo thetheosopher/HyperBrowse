@@ -313,7 +313,8 @@ With the Image status overlay shown, look for `RAW HDR` on the HDR photo and
 `SDR` before the HDR frame is ready or when the viewer falls back.
 
 RAW HDR reserves one high-precision image at a time across viewers, with a
-1 GiB allowance for additional RAW HDR allocations. It counts RGB16/FP16
+budget of at most half the available physical memory and 4 GiB, and a
+100-megapixel image limit. It counts RGB16/FP16
 processing and upload copies, temporary tone mapping, two FP16 presentation
 buffers, and overhead. This is separate from the existing SDR caches and
 working set. No RAW HDR pixels are prefetched or stored in the persistent
@@ -343,6 +344,61 @@ transitions, Windows HDR off/on, and Windows SDR-content brightness changes.
 Check that the SDR brightness control affects the chrome without remapping the
 HDR photo. Record the display configuration, highlight separation, and
 normal control exposure separately from software readback.
+
+#### Broader camera and memory checks
+
+The viewer now attempts compatible Nikon, Canon, and Sony RAW files beyond
+the camera-specific samples below. Those historical qualification sections
+describe the limits and observations at the time, not the current allowlist.
+Untested cameras, recording modes, converted DNGs, and their color and
+highlight rendition remain best-effort.
+
+For the optional expanded regression, put these public raw.pixls.us files in
+one local directory under the names shown and verify SHA-256:
+
+| Fixture | Source | SHA-256 |
+| --- | --- | --- |
+| `Nikon-D7000-12bit-compressed.NEF` | `Nikon/D7000/Compressed 12-bit D7000 NIK_3876.NEF` | `986db2bf9ed08cf095bb94cfbaf02f0e89d123edad28b63c05133e7815749486` |
+| `Canon-7D-mraw.CR2` | `Canon/EOS 7D/RAW_CANON_EOS_7D-mraw.CR2` | `25c746a58363e910e6046a96cf2915fff45fe2995676eb2c97842d0c156d03a7` |
+| `Canon-R6-craw.CR3` | `Canon/EOS R6/Canon_EOS_R6_CRAW_ISO_100_nocrop_nodual.CR3` | `4775df76433b1e5844bc7a42b95d93efc8438c0a4cd9681e120e23fe3e3007e8` |
+| `Sony-a7SIII-compressed.ARW` | `Sony/ILCE-7SM3/DSC01569.ARW` | `17e35d98d448b44164ecf414f980e9248b5829233e83a1adbee396b6c1a1a0c6` |
+| `Canon-5D-converted.DNG` | `Adobe DNG Converter/Canon EOS 5D Mark III/5G4A9394-compressed-lossless.DNG` | `3118116735d4f6dd01fd9d6a80ee9aac52a2c2debdc6dcd112bd5e3059044a55` |
+| `Sony-a7RIV-61MP.ARW` | `Sony/ILCE-7RM4/DSC00396.ARW` | `3421b919ee81224d59f78872ee099a021bff0e2a47ae5fbbac385b182ac7241e` |
+
+Create a rotated DNG and `Canon-5D-opcodes.DNG` as local fixtures from the
+verified converted DNG. The latter adds an opcode-list tag to a copied RAW IFD;
+neither fixture modifies the original:
+
+```powershell
+$env:HYPERBROWSE_GENERIC_RAW_HDR_FIXTURES = '<local fixture directory>'
+@'
+import hashlib, os, struct
+from pathlib import Path
+root = Path(os.environ["HYPERBROWSE_GENERIC_RAW_HDR_FIXTURES"])
+b = bytearray((root / "Canon-5D-converted.DNG").read_bytes())
+assert hashlib.sha256(b).hexdigest() == "3118116735d4f6dd01fd9d6a80ee9aac52a2c2debdc6dcd112bd5e3059044a55"
+assert b[:2] == b"II" and struct.unpack_from("<I", b, 848)[0] == 196558
+assert b[126:128] == b"\1\0"
+rotated = b[:]
+rotated[126] = 6
+(root / "Canon-5D-oriented.DNG").write_bytes(rotated)
+n = struct.unpack_from("<H", b, 196558)[0]
+assert n == 27
+start = len(b)
+entries = b[196560:196560 + 12*n]
+next_ifd = b[196560 + 12*n:196564 + 12*n]
+b.extend(struct.pack("<H", n+1) + entries + struct.pack("<HHI4s", 51009, 7, 4, b"\0\0\0\1") + next_ifd)
+struct.pack_into("<I", b, 848, start)
+(root / "Canon-5D-opcodes.DNG").write_bytes(b)
+'@ | python -
+ctest --preset release-tests -R '^HyperBrowseD500LinearRawSmoke$'
+.\build\tests\Release\HyperBrowseTests.exe --viewer-generic-raw-hdr
+```
+
+The first command checks RGB16 helper parity, 61-megapixel decoding,
+low-memory rejection, and DNG opcode fallback. The second requires an active
+HDR display and checks that all seven files reach HDR presentation. These
+checks do not establish physical display or color accuracy.
 
 **Phase 3 local evidence (2026-12-21).** The Debug app and tests built. The
 control fixture's helper RGB16 output matched in-process decoding bit-for-bit,

@@ -12,17 +12,11 @@
 #include "util/BackgroundExecutor.h"
 #include "util/Diagnostics.h"
 #include "util/Log.h"
+#include "util/ResourceSizing.h"
 #include "viewer/RawHdrToneCurve.h"
 
 namespace
 {
-    constexpr std::uint64_t kMiB = 1024 * 1024;
-    constexpr std::uint64_t kBudget = 1024 * kMiB;
-    constexpr std::uint64_t kOverhead = 64 * kMiB;
-    constexpr std::uint64_t kPeakSourceBytesPerPixel = 32;
-    // Retained FP16 pixels, uploaded bitmap, and up to three unlinked FP16 effect outputs.
-    constexpr std::uint64_t kExpandedPhotoBytesPerPixel = 40;
-    constexpr std::uint64_t kSwapChainBytesPerPixel = 16;
     constexpr double kQualifiedSceneWhite = 0.125976;
     constexpr double kScRgbWhiteNits = 80.0;
     constexpr std::size_t kToneCurveSteps = 8192;
@@ -32,6 +26,8 @@ namespace
     struct RawHdrReservation
     {
         bool held{};
+        std::uint64_t budgetBytes{};
+        std::uint64_t viewportPixels{};
         ~RawHdrReservation()
         {
             if (held) g_reserved.store(false, std::memory_order_release);
@@ -150,6 +146,12 @@ namespace
         using namespace hyperbrowse;
         auto source = decode::DecodeLinearRaw(item, error, stop);
         if (!source || stop.stop_requested()) return {};
+        const auto pixels = static_cast<std::uint64_t>(source->width) * static_cast<std::uint64_t>(source->height);
+        if (!viewer::ViewerRawHdrFitsBudget(pixels, reservation->viewportPixels, reservation->budgetBytes))
+        {
+            error = L"RAW HDR image exceeds the available memory budget.";
+            return {};
+        }
         const auto* type = item.fileType.c_str() + (item.fileType.starts_with(L".") ? 1 : 0);
         if ((_wcsicmp(type, L"dng") == 0 || _wcsicmp(type, L"cr2") == 0 || _wcsicmp(type, L"cr3") == 0 || _wcsicmp(type, L"arw") == 0)
             && (source->width != preview.SourceWidth() || source->height != preview.SourceHeight()))
@@ -161,10 +163,10 @@ namespace
         if (!curve || stop.stop_requested()) return {};
 
         auto frame = std::make_shared<viewer::ViewerRawHdrFrame>();
+        frame->memoryBudgetBytes = reservation->budgetBytes;
         frame->reservation = std::move(reservation);
         frame->width = source->width;
         frame->height = source->height;
-        const auto pixels = static_cast<std::size_t>(source->width) * static_cast<std::size_t>(source->height);
         frame->scRgbRgba16f.resize(pixels * 4);
         const auto histogramBin = [](double nits)
         {
@@ -197,12 +199,10 @@ namespace
 
 namespace hyperbrowse::viewer
 {
-    bool ViewerRawHdrFitsBudget(std::uint64_t imagePixels, std::uint64_t viewportPixels, bool expandHighlights) noexcept
+    bool ViewerRawHdrFitsBudget(std::uint64_t imagePixels, std::uint64_t viewportPixels,
+                                std::uint64_t budgetBytes, bool expandHighlights) noexcept
     {
-        if (imagePixels == 0 || imagePixels > decode::kMaxLinearRawPixels || viewportPixels == 0) return false;
-        const auto sourceBytes = imagePixels * (expandHighlights ? kExpandedPhotoBytesPerPixel : kPeakSourceBytesPerPixel);
-        const auto available = kBudget - kOverhead;
-        return sourceBytes <= available && viewportPixels <= (available - sourceBytes) / kSwapChainBytesPerPixel;
+        return decode::RawHdrFitsBudget(imagePixels, viewportPixels, budgetBytes, expandHighlights);
     }
 
     ViewerRawHdr::~ViewerRawHdr()
@@ -272,11 +272,13 @@ namespace hyperbrowse::viewer
         if (!canPresent || !sdrImage || !GetClientRect(viewer, &client) || client.right <= 0 || client.bottom <= 0)
             return {};
         const auto viewport = static_cast<std::uint64_t>(client.right) * static_cast<std::uint64_t>(client.bottom);
+        const auto memory = util::QueryMemorySnapshot();
+        const auto budget = frame_ ? frame_->memoryBudgetBytes : decode::RawHdrBudget(memory.availablePhysicalBytes);
         const auto pixels = frame_ ? static_cast<std::uint64_t>(frame_->width) * static_cast<std::uint64_t>(frame_->height)
-                                   : decode::kMaxLinearRawPixels;
-        if (!ViewerRawHdrFitsBudget(pixels, viewport))
+                                   : static_cast<std::uint64_t>(sdrImage->SourceWidth()) * sdrImage->SourceHeight();
+        if (!ViewerRawHdrFitsBudget(pixels, viewport, budget))
         {
-            if (!budgetReported_) util::LogInfo(L"Viewer RAW HDR fallback: viewport exceeds the memory budget.");
+            if (!budgetReported_) util::LogInfo(L"Viewer RAW HDR fallback: image or viewport exceeds the available memory budget.");
             budgetReported_ = true;
             return {};
         }
@@ -284,7 +286,7 @@ namespace hyperbrowse::viewer
 
         if (!decode::IsLibRawBuildEnabled() || !decode::IsLinearRawCandidate(item.fileType))
         {
-            util::LogInfo(L"Viewer RAW HDR fallback: requires a supported NEF, DNG, CR2, CR3, or ARW and a LibRaw-enabled build.");
+            util::LogInfo(L"Viewer RAW HDR fallback: requires a supported NEF, NRW, DNG, CR2, CR3, or ARW and a LibRaw-enabled build.");
             attempted_ = true;
             return {};
         }
@@ -298,6 +300,8 @@ namespace hyperbrowse::viewer
                 budgetReported_ = true;
                 return {};
             }
+            reservation->budgetBytes = budget;
+            reservation->viewportPixels = viewport;
             budgetReported_ = false;
             auto job = std::make_shared<Job>();
             job->started = std::chrono::steady_clock::now();
